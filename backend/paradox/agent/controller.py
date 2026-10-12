@@ -72,6 +72,7 @@ class Controller:
             self._fail(task, f"Something broke while I was working on that: {exc}")
         finally:
             self._record(task)
+            self.session.send_memory()  # a fact it saved, and the task count, show up in the Memory panel
             if self.session.current_task is task:
                 self.session.current_task = None
 

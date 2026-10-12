@@ -158,8 +158,11 @@ class Session:
     async def handle(self, raw: str) -> None:
         try:
             event = json.loads(raw)
-        except json.JSONDecodeError:
+        except ValueError:  # bad JSON, or a binary frame that is not UTF-8
             log.warning("dropped malformed frame")
+            return
+        if not isinstance(event, dict):  # valid JSON, but not an event
+            log.warning("dropped a frame that is not an object")
             return
 
         kind = event.get("type")
@@ -458,7 +461,10 @@ async def connection(ws: ServerConnection, model: ModelClient | None, registry: 
 
     try:
         async for raw in ws:
-            await session.handle(raw)
+            try:
+                await session.handle(raw)
+            except Exception:  # noqa: BLE001 - one bad frame must not end the session
+                log.exception("could not handle a frame; carrying on")
     except websockets.exceptions.ConnectionClosed:
         pass
     finally:
