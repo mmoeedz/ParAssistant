@@ -27,8 +27,8 @@ openai = ["openai>=1.60"]
 google = ["google-genai>=0.8"]
 # Neural TTS voices (PARADOX_TTS=edge) — many more languages/accents than the
 # local SAPI voices, at the cost of sending reply text to Microsoft's endpoint.
-edge = ["edge-tts>=6.1"]
-all = ["openai>=1.60", "google-genai>=0.8", "edge-tts>=6.1"]
+edge = ["edge-tts>=7.4.3"]
+all = ["openai>=1.60", "google-genai>=0.8", "edge-tts>=7.4.3"]
 
 [project.scripts]
 paradox = "paradox.__main__:main"

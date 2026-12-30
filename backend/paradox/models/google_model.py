@@ -18,6 +18,7 @@ import base64
 import logging
 import os
 import re
+import time
 from typing import Any, Callable
 
 from ..config import CONFIG
@@ -33,10 +34,35 @@ log = logging.getLogger("paradox.model")
 # with only the Cancel button as a way out.
 REQUEST_TIMEOUT = 90.0
 
-# Waits before each retry of a 503. A 429 waits however long Google says to
-# instead, as long as that is no more than MAX_RETRY_WAIT.
+# When every model has turned a request away, how long to wait before each new
+# round. A 429 waits as long as Google says instead, up to MAX_RETRY_WAIT.
 RETRY_503 = (2.0, 5.0, 10.0)
 MAX_RETRY_WAIT = 40.0
+
+# Asked first, in this order, with PARADOX_MODEL as the last resort. Measured on
+# the free tier: these answer in about a second and picked the right tool every
+# time, while the bigger Flash models took from 17 seconds to never. Each model
+# also has an allowance of its own (some only 20 requests a day), so with several
+# of them a long task no longer stops when one runs out.
+_FAST = os.getenv(
+    "PARADOX_GEMINI_FAST",
+    "gemini-3.1-flash-lite, gemini-3-flash-preview, gemini-3.5-flash-lite")
+FAST_MODELS = [m for m in (part.strip() for part in _FAST.split(","))
+               if m and m.lower() not in ("off", "none")]
+# No answer after this long: ask the next model too, and take whichever answers
+# first. The one that was overtaken goes to the back of the queue for REST.
+HEDGE_AFTER = 2.5
+REST = 60.0
+# How long to leave out a model that Google says does not exist (any more).
+GONE = 86_400.0
+
+
+class _UsedUpToday(ModelUnavailable):
+    """This model will not answer for a long while; worth another try in `retry_in` seconds."""
+
+    def __init__(self, retry_in: float, message: str) -> None:
+        super().__init__(message)
+        self.retry_in = retry_in
 
 
 class _Retry(Exception):
@@ -81,6 +107,12 @@ class GoogleModel(ModelClient):
         self.name = f"google:{self.model}"
         self._genai = genai
         self._client = genai.Client(api_key=CONFIG.api_key)
+        self._models = list(dict.fromkeys([*FAST_MODELS, self.model]))
+        # Models to leave alone until then: used up, rate limited or gone. With
+        # why, for when nothing else is left to ask.
+        self._out_until: dict[str, float] = {}
+        self._out_why: dict[str, BaseException] = {}
+        self._slow_until: dict[str, float] = {}
 
     async def turn(
         self,
@@ -122,35 +154,93 @@ class GoogleModel(ModelClient):
             thinking_config=thinking,
         )
 
-        response = await self._generate(contents, config)
+        response = await self._generate(contents, config, hard=_in_trouble(messages))
         return self._parse(response, on_text)
 
-    async def _generate(self, contents: Any, config: Any) -> Any:
-        """One request, retried through Gemini's short-lived failures.
+    async def _generate(self, contents: Any, config: Any, hard: bool = False) -> Any:
+        """One answer, waiting out the moments when no model will give one.
 
-        Both of these were hit in normal use on the free tier: a 503 "high
-        demand" that clears in seconds, and a per-minute 429 after about six
-        quick requests (one agent task makes one request per step). Failing
-        the task on either meant a long task almost never finished.
+        A 503 "high demand" clears in seconds and a per-minute 429 within the
+        minute. Failing the task on either meant a long task almost never
+        finished, because it makes one request per step.
         """
         for attempt in range(len(RETRY_503) + 1):
             try:
-                return await self._request(contents, config)
+                return await self._first_answer(contents, config, hard)
             except _Retry as retry:
-                if attempt >= len(RETRY_503):
+                retry.with_default(RETRY_503[min(attempt, len(RETRY_503) - 1)])
+                if attempt >= len(RETRY_503) or retry.delay > MAX_RETRY_WAIT:
                     raise retry.final from retry.cause
-                retry.with_default(RETRY_503[attempt])
-                if retry.delay > MAX_RETRY_WAIT:
-                    raise retry.final from retry.cause
-                log.info("Gemini %s — retrying in %.0fs", retry.reason, retry.delay)
+                log.info("Gemini %s on every model — retrying in %.0fs", retry.reason, retry.delay)
                 await asyncio.sleep(retry.delay)
         raise AssertionError("unreachable")
 
-    async def _request(self, contents: Any, config: Any) -> Any:
+    async def _first_answer(self, contents: Any, config: Any, hard: bool) -> Any:
+        """The first answer any model gives, asking the next whenever one is slow.
+
+        `hard` puts the full-size quick models ahead of the lite ones.
+        """
+        started = time.monotonic()
+        usable = [m for m in self._models if self._out_until.get(m, 0.0) <= started]
+        if not usable:
+            soonest = min(self._models, key=lambda m: self._out_until[m])
+            why = self._out_why[soonest]
+            if isinstance(why, _Retry):
+                why.delay = self._out_until[soonest] - started
+            raise why
+        if hard:
+            usable.sort(key=lambda m: m not in FAST_MODELS or "lite" in m)
+        usable.sort(key=lambda m: self._slow_until.get(m, 0.0) > started)
+        # The quickest once more at the end: a fresh request overtakes a stalled one.
+        queue = [*usable, usable[0]]
+
+        running: dict[asyncio.Task[Any], tuple[str, float]] = {}
+        errors: list[BaseException] = []
+        try:
+            while queue or running:
+                if queue:
+                    model = queue.pop(0)
+                    task = asyncio.create_task(self._request(model, contents, config))
+                    running[task] = (model, time.monotonic())
+                done, _ = await asyncio.wait(
+                    running, timeout=HEDGE_AFTER if queue else None,
+                    return_when=asyncio.FIRST_COMPLETED)
+                now = time.monotonic()
+                for task in done:
+                    model, asked = running.pop(task)
+                    error = task.exception()
+                    if error is None:
+                        log.info("%s answered in %.1fs", model, now - started)
+                        for other, since in running.values():
+                            if other != model and now - since >= HEDGE_AFTER:
+                                self._slow_until[other] = now + REST
+                        return task.result()
+                    log.info("%s failed after %.1fs: %s", model, now - asked, str(error)[:160])
+                    errors.append(error)
+                    if isinstance(error, _UsedUpToday) or (isinstance(error, _Retry) and error.delay):
+                        self._out_until[model] = now + (
+                            error.retry_in if isinstance(error, _UsedUpToday) else error.delay)
+                        self._out_why[model] = error
+                        queue = [m for m in queue if m != model]
+            # Prefer a failure that passes by itself, and the one that passes first.
+            passing = [e for e in errors if isinstance(e, _Retry)]
+            raise min(passing, key=lambda e: e.delay) if passing else errors[-1]
+        finally:
+            for task in running:
+                task.cancel()
+
+    async def _request(self, model: str, contents: Any, config: Any) -> Any:
+        response = await self._send(model, contents, config)
+        if problem := _unusable(response):
+            raise ModelUnavailable(
+                f"Gemini returned {problem}. Try rephrasing the request, or try again.")
+        return response
+
+    async def _send(self, model: str, contents: Any, config: Any) -> Any:
         try:
             return await asyncio.wait_for(
                 self._client.aio.models.generate_content(
-                    model=self.model, contents=contents, config=config
+                    model=model, contents=contents, config=config
                 ),
                 timeout=REQUEST_TIMEOUT,
             )
@@ -169,7 +259,8 @@ class GoogleModel(ModelClient):
                 # "wait a minute" for that case is actively wrong.
                 lowered = text.lower()
                 if "perday" in lowered.replace(" ", "") or "requests per day" in lowered:
-                    raise ModelUnavailable(
+                    raise _UsedUpToday(
+                        max(_retry_delay(text) or 0.0, 600.0),
                         "Gemini's free-tier *daily* request quota is used up for this "
                         "model — waiting a few minutes will not help, it resets at "
                         "midnight Pacific time. Enable billing on the Google Cloud "
@@ -184,6 +275,9 @@ class GoogleModel(ModelClient):
                         "billing on the Google project for higher limits, or switch providers."
                     ),
                 ) from exc
+            if "NOT_FOUND" in text:
+                raise _UsedUpToday(GONE, f"Google does not offer the model {model!r}. Set "
+                                         "PARADOX_MODEL to one it does.") from exc
             if "UNAVAILABLE" in text or "503" in text or "high demand" in text.lower():
                 raise _Retry(
                     "overloaded (503)", None, exc,
@@ -202,6 +296,8 @@ class GoogleModel(ModelClient):
         candidate = response.candidates[0] if response.candidates else None
         parts = candidate.content.parts if candidate and candidate.content else None
         for part in parts or []:
+            if getattr(part, "thought", None):
+                continue  # its reasoning, not something it says
             sig = getattr(part, "thought_signature", None)
             sig_b64 = base64.b64encode(sig).decode("ascii") if sig else None
 
@@ -231,17 +327,6 @@ class GoogleModel(ModelClient):
                 raw.append(block)
 
         text = "".join(text_parts).strip()
-        if not text and not calls:
-            # Nothing to show and nothing to run — without this the task was
-            # marked succeeded with a blank reply.
-            reason = getattr(candidate, "finish_reason", None) if candidate else None
-            reason = getattr(reason, "name", None) or str(reason or "no candidates")
-            feedback = getattr(response, "prompt_feedback", None)
-            block = getattr(feedback, "block_reason", None) if feedback else None
-            raise ModelUnavailable(
-                f"Gemini returned an empty reply ({getattr(block, 'name', block) or reason}). "
-                "Try rephrasing the request, or try again."
-            )
         if on_text and text:
             on_text(text)
 
@@ -251,6 +336,42 @@ class GoogleModel(ModelClient):
             stop_reason="tool_use" if calls else "end_turn",
             raw_content=raw,
         )
+
+
+def _in_trouble(messages: list[dict[str, Any]]) -> bool:
+    """Whether a step of the task at hand has already gone wrong."""
+    for message in reversed(messages):
+        content = message.get("content")
+        if message.get("role") != "user":
+            continue
+        if isinstance(content, str):
+            return "[Tried already:" in content
+        if any(isinstance(b, dict) and b.get("is_error") for b in content or []):
+            return True
+    return False
+
+
+def _unusable(response: Any) -> str | None:
+    """What is wrong with a reply that has nothing to show and nothing to run.
+
+    Checked before the reply is accepted, so another model gets to answer:
+    without it the task was marked succeeded with a blank reply, or read out the
+    reasoning a lite model sometimes writes down as if it were its answer.
+    """
+    candidate = response.candidates[0] if response.candidates else None
+    parts = (candidate.content.parts if candidate and candidate.content else None) or []
+    if any(getattr(p, "function_call", None) for p in parts):
+        return None
+    text = "".join(p.text for p in parts if getattr(p, "text", None) and not getattr(p, "thought", None))
+    if re.match(r"\s*(?:thought|<think)", text) and "\n" in text:
+        return "its reasoning instead of an answer"
+    if text.strip():
+        return None
+    reason = getattr(candidate, "finish_reason", None) if candidate else None
+    reason = getattr(reason, "name", None) or str(reason or "no candidates")
+    feedback = getattr(response, "prompt_feedback", None)
+    block = getattr(feedback, "block_reason", None) if feedback else None
+    return f"an empty reply ({getattr(block, 'name', block) or reason})"
 
 
 def _sig_bytes(block: dict[str, Any]) -> bytes | None:

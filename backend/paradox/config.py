@@ -6,9 +6,33 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, find_dotenv, load_dotenv
 
 load_dotenv()
+# What backend/.env itself says, as opposed to whatever else is in the environment.
+_OWN_SETTINGS = dotenv_values(find_dotenv())
+
+
+
+def _complete_path() -> None:
+    """Make sure Windows' own programs can be found, for this process only.
+
+    A PC whose PATH has lost the Windows folders still mostly works, but nothing
+    that starts PowerShell by name does: the list of installed apps came back
+    empty, so no app could be opened, and temperatures were missing.
+    """
+    windows = Path(os.getenv("SystemRoot") or r"C:\Windows")
+    entries = [e for e in os.environ.get("PATH", "").split(os.pathsep) if e]
+    known = {e.rstrip("\\/").lower() for e in entries}
+    system = windows / "System32"
+    for folder in (system, windows, system / "WindowsPowerShell" / "v1.0"):
+        if folder.is_dir() and str(folder).lower() not in known:
+            entries.append(str(folder))
+    os.environ["PATH"] = os.pathsep.join(entries)
+
+
+if os.name == "nt":
+    _complete_path()
 
 # Where the model is allowed to look without being asked. Everything outside
 # these roots needs an explicit absolute path from the user.
@@ -23,12 +47,19 @@ DEFAULT_ROOTS = [
 
 # ------------------------------------------------------------------ model --
 
-# The provider is chosen by whichever key is present. Set PARADOX_PROVIDER to
-# force one when several keys are in the environment.
+# The provider is chosen by the model PARADOX_MODEL names, or else by whichever
+# key is present. Set PARADOX_PROVIDER to force one.
 PROVIDER_KEYS: dict[str, tuple[str, ...]] = {
     "anthropic": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"),
     "openai": ("OPENAI_API_KEY",),
     "google": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+}
+
+# How each provider's model names begin.
+MODEL_PREFIXES: dict[str, tuple[str, ...]] = {
+    "anthropic": ("claude",),
+    "openai": ("gpt", "o1", "o3", "o4"),
+    "google": ("gemini",),
 }
 
 # The default model per provider. Override any of them with PARADOX_MODEL.
@@ -43,9 +74,19 @@ def _detect_provider() -> str | None:
     forced = os.getenv("PARADOX_PROVIDER")
     if forced:
         return forced.strip().lower()
-    for provider, keys in PROVIDER_KEYS.items():
-        if any(os.getenv(k) for k in keys):
+
+    # Keys for other programs can be in the environment too: started from a
+    # terminal inside the Claude app, Paradox inherited its Anthropic token and
+    # sent a Gemini model name to Anthropic, so nothing was ever answered. What
+    # was set up for Paradox itself comes first.
+    model = (os.getenv("PARADOX_MODEL") or "").strip().lower()
+    for provider, prefixes in MODEL_PREFIXES.items():
+        if model.startswith(prefixes):
             return provider
+    for source in (_OWN_SETTINGS, os.environ):
+        for provider, keys in PROVIDER_KEYS.items():
+            if any(source.get(k) for k in keys):
+                return provider
     return None
 
 

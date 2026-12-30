@@ -22,7 +22,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from websockets.sync.client import connect
 
@@ -144,6 +144,100 @@ def call(ws_url: str, method: str, params: dict[str, Any] | None = None,
     raise BrowserError(f"{method} timed out after {timeout:g}s")
 
 
+class Page:
+    """One connection to a tab, kept for steps that belong together.
+
+    `call` opens a new connection each time, but some things only last as long
+    as the connection that saw them: the ids of the page's elements, and a
+    message box the page has put up.
+    """
+
+    def __init__(self, tab: Tab) -> None:
+        try:
+            self.ws = connect(tab.ws_url, open_timeout=8, max_size=None)
+        except Exception as exc:
+            raise BrowserError(f"browser connection failed: {exc}") from exc
+        self._id = 0
+        self.dialog: dict[str, Any] | None = None
+        self.loading = False
+
+    def post(self, method: str, params: dict[str, Any] | None = None) -> int:
+        """Send without waiting for the answer."""
+        self._id += 1
+        self.ws.send(json.dumps({"id": self._id, "method": method, "params": params or {}}))
+        return self._id
+
+    def send(self, method: str, params: dict[str, Any] | None = None, timeout: float = 25.0) -> dict[str, Any]:
+        wanted = self.post(method, params)
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            message = self._next(deadline - time.time())
+            if message and message.get("id") == wanted:
+                if "error" in message:
+                    raise BrowserError(message["error"].get("message", "CDP error"))
+                return message.get("result", {})
+        raise BrowserError(f"{method} timed out after {timeout:g}s")
+
+    def listen(self, seconds: float) -> None:
+        """Take in what the page does next, up to its first message box."""
+        deadline = time.time() + seconds
+        while time.time() < deadline and self.dialog is None:
+            self._next(deadline - time.time())
+
+    def _next(self, timeout: float) -> dict[str, Any] | None:
+        try:
+            message = json.loads(self.ws.recv(timeout=max(0.01, timeout)))
+        except TimeoutError:
+            return None
+        except Exception as exc:
+            raise BrowserError(f"browser connection failed: {exc}") from exc
+        event = message.get("method")
+        if event == "Page.javascriptDialogOpening":
+            self.dialog = message.get("params", {})
+        elif event in ("Page.frameStartedLoading", "Page.frameNavigated"):
+            self.loading = True
+        return message
+
+    def close(self) -> None:
+        try:
+            self.ws.close()
+        except Exception:  # noqa: BLE001 - it is going away either way
+            pass
+
+
+# Tabs with a question ("Leave this page?") waiting for an answer. A page stands
+# still until it gets one, so everything else asked of it would just time out.
+_asking: dict[str, Page] = {}
+
+
+def _act(tab: Tab, action: Callable[[Page], Any], watch: float = 0.4) -> tuple[Any, bool, str]:
+    """Do something to a page and see what comes of it.
+
+    Returns (what the action returned, whether the page is loading something
+    new, a note about any message box). A plain message only has an OK button,
+    so it is pressed; a question is left for `handle_dialog`.
+    """
+    page = Page(tab)
+    try:
+        page.send("Page.enable")
+        result = action(page)
+        page.listen(watch)
+        notes = []
+        while page.dialog and page.dialog.get("type") == "alert" and len(notes) < 5:
+            notes.append(f"The page showed a message: {page.dialog.get('message')!r} (now closed).")
+            page.dialog = None
+            page.send("Page.handleJavaScriptDialog", {"accept": True}, timeout=8)
+            page.listen(0.2)
+        if page.dialog:
+            notes.append(f"The page is asking {page.dialog.get('message')!r} and waits for an answer: "
+                         "use browser_dialog.")
+            _asking[tab.id], page = page, None
+        return result, bool(page and page.loading), " ".join(notes)
+    finally:
+        if page:
+            page.close()
+
+
 def tabs(port: int = DEBUG_PORT) -> list[Tab]:
     pages = [
         t for t in _http("/json/list", port)
@@ -187,6 +281,9 @@ def activate_tab(target_id: str, port: int = DEBUG_PORT) -> None:
 
 def evaluate(tab: Tab, expression: str, timeout: float = 25.0) -> Any:
     """Run JS in the page and return a JSON-serialisable result."""
+    if tab.id in _asking:
+        question = (_asking[tab.id].dialog or {}).get("message")
+        raise BrowserError(f"the page is waiting for an answer to {question!r}; use browser_dialog first")
     result = call(
         tab.ws_url,
         "Runtime.evaluate",
@@ -206,23 +303,31 @@ def evaluate(tab: Tab, expression: str, timeout: float = 25.0) -> Any:
 
 
 def wait_for_load(tab: Tab, timeout: float = 20.0) -> bool:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    """Wait until the page can be used, which is before its last advert is in."""
+    started = time.time()
+    readable_since = None
+    while (now := time.time()) - started < timeout:
         try:
-            if evaluate(tab, "document.readyState", timeout=5) == "complete":
-                # let late scripts settle a moment
-                time.sleep(0.35)
-                return True
+            state = evaluate(tab, "document.readyState", timeout=5)
         except BrowserError:
-            pass
-        time.sleep(0.3)
+            state = None
+        if state == "complete":
+            time.sleep(0.15)  # let late scripts settle a moment
+            return True
+        if state == "interactive":
+            readable_since = readable_since or now
+            if now - readable_since > 1.5:
+                return True
+        time.sleep(0.1)
     return False
 
 
 def navigate(tab: Tab, url: str, timeout: float = 25.0) -> Tab:
     if not url.startswith(("http://", "https://", "file://", "about:")):
         url = "https://" + url
-    call(tab.ws_url, "Page.navigate", {"url": url}, timeout=timeout)
+    result, _, _ = _act(tab, lambda page: page.send("Page.navigate", {"url": url}, timeout=timeout), watch=0.1)
+    if result.get("errorText"):
+        raise BrowserError(f"{url} did not open: {result['errorText']}")
     wait_for_load(tab, timeout)
     for refreshed in tabs():
         if refreshed.id == tab.id:
@@ -246,10 +351,19 @@ JS_READ = """
     .filter(visible).slice(0, 60)
     .map((a) => ({ text: clean(a.innerText).slice(0, 120), href: a.href }))
     .filter((l) => l.text);
+  const wordsOf = (l) => {
+    const copy = l.cloneNode(true);
+    copy.querySelectorAll('select, textarea, button').forEach((inside) => inside.remove());
+    return copy.textContent;
+  };
+  const namesOf = (c) => [
+    [...(c.labels || [])].map(wordsOf).join(' '), c.getAttribute('aria-label'),
+    (c.getAttribute('aria-labelledby') || '').split(' ').map((i) => document.getElementById(i)?.innerText || '').join(' '),
+    c.placeholder, c.name, c.id, c.title].map(clean).filter(Boolean);
   const fields = [...document.querySelectorAll('input, textarea, select')]
     .filter(visible).slice(0, 30)
     .map((el) => ({
-      label: clean(el.getAttribute('aria-label') || el.placeholder || el.name || el.id),
+      label: namesOf(el)[0] || '',
       type: el.type || el.tagName.toLowerCase(),
       value: (el.type === 'password') ? '(hidden)' : clean(el.value).slice(0, 80),
     }));
@@ -281,7 +395,8 @@ JS_CLICK = """
   } else {
     const needle = target.text.toLowerCase();
     const candidates = [...document.querySelectorAll(
-      'a, button, [role=button], input[type=submit], [role=link], [onclick]')]
+      'a, button, [role=button], input[type=submit], input[type=button], [role=link], [role=tab], '
+      + '[role=menuitem], [role=option], [role=checkbox], summary, label, [onclick]')]
       .filter(visible);
     el = candidates.find((c) => clean(c.innerText || c.value || c.getAttribute('aria-label') || '')
           .toLowerCase() === needle)
@@ -292,7 +407,8 @@ JS_CLICK = """
   el.scrollIntoView({ block: 'center' });
   const label = clean(el.innerText || el.value || el.getAttribute('aria-label') || el.tagName);
   const href = el.href || null;
-  el.click();
+  // Not right here: a message box opened by the click would hold up this answer.
+  setTimeout(() => el.click(), 0);
   return { ok: true, label: label.slice(0, 120), href };
 })()
 """
@@ -301,20 +417,41 @@ JS_FILL = """
 (() => {
   const target = %TARGET%;
   const clean = (s) => (s || '').replace(/\\s+/g, ' ').trim();
-  let el = target.selector
-    ? document.querySelector(target.selector)
-    : [...document.querySelectorAll('input, textarea, [contenteditable=true]')]
-        .find((c) => {
-          const label = clean(c.getAttribute('aria-label') || c.placeholder || c.name || c.id || '');
-          return label.toLowerCase().includes(target.text.toLowerCase());
-        });
-  if (!el) el = document.querySelector('input[type=search], input[type=text], textarea');
+  const wordsOf = (l) => {
+    const copy = l.cloneNode(true);
+    copy.querySelectorAll('select, textarea, button').forEach((inside) => inside.remove());
+    return copy.textContent;
+  };
+  const namesOf = (c) => [
+    [...(c.labels || [])].map(wordsOf).join(' '), c.getAttribute('aria-label'),
+    (c.getAttribute('aria-labelledby') || '').split(' ').map((i) => document.getElementById(i)?.innerText || '').join(' '),
+    c.placeholder, c.name, c.id, c.title].map(clean).filter(Boolean);
+  const visible = (c) => c.getBoundingClientRect().width > 0;
+  const all = [...document.querySelectorAll('input, textarea, select, [contenteditable=true]')]
+    .filter((c) => !['hidden', 'submit', 'button', 'file', 'checkbox', 'radio', 'image'].includes(c.type) && visible(c));
+  const wanted = clean(target.text).toLowerCase();
+  let el = null;
+  if (target.selector) el = document.querySelector(target.selector);
+  else if (wanted) {
+    el = all.find((c) => namesOf(c).some((n) => n.toLowerCase() === wanted))
+      || all.find((c) => namesOf(c).some((n) => n.toLowerCase().includes(wanted)));
+    // A search box is often just an icon with no name at all.
+    if (!el && /search/.test(wanted)) el = all.find((c) => c.type === 'search') || (all.length === 1 ? all[0] : null);
+    if (!el) return { ok: false, reason: 'the fields here are: ' + (all.map((c) => namesOf(c)[0] || c.type).join(', ') || 'none') };
+  } else el = all.find((c) => ['search', 'text', 'textarea'].includes(c.type));
   if (!el) return { ok: false, reason: 'no matching field' };
   if (el.type === 'password') return { ok: false, reason: 'password field' };
   el.focus();
   el.scrollIntoView({ block: 'center' });
   if (el.isContentEditable) {
     el.textContent = target.value;
+  } else if (el.tagName === 'SELECT') {
+    const value = target.value.toLowerCase();
+    const options = [...el.options];
+    const option = options.find((o) => clean(o.text).toLowerCase() === value)
+      || options.find((o) => clean(o.text).toLowerCase().includes(value));
+    if (!option) return { ok: false, reason: 'the choices are: ' + options.map((o) => clean(o.text)).join(', ') };
+    el.value = option.value;
   } else {
     const setter = Object.getOwnPropertyDescriptor(el.constructor.prototype, 'value')?.set;
     setter ? setter.call(el, target.value) : (el.value = target.value);
@@ -323,8 +460,8 @@ JS_FILL = """
   el.dispatchEvent(new Event('change', { bubbles: true }));
   return {
     ok: true,
-    label: clean(el.getAttribute('aria-label') || el.placeholder || el.name || el.id || el.tagName),
-    value: el.value ?? el.textContent,
+    label: namesOf(el)[0] || el.tagName,
+    value: el.tagName === 'SELECT' ? clean(el.selectedOptions[0]?.text) : el.value ?? el.textContent,
   };
 })()
 """
@@ -355,8 +492,19 @@ def read_page(tab: Tab, text_limit: int = 6000) -> dict[str, Any]:
 
 
 def click(tab: Tab, text: str | None = None, selector: str | None = None) -> dict[str, Any]:
+    """Click, and report whether it started loading a page or brought up a message."""
     target = json.dumps({"text": text or "", "selector": selector or ""})
-    return evaluate(tab, JS_CLICK.replace("%TARGET%", target))
+    evaluate(tab, "1", timeout=8)  # says so at once when the page is waiting for an answer
+
+    def go(page: Page) -> dict[str, Any]:
+        found = page.send("Runtime.evaluate", {
+            "expression": JS_CLICK.replace("%TARGET%", target), "returnByValue": True, "userGesture": True})
+        if found.get("exceptionDetails"):
+            raise BrowserError(f"page script failed: {found['exceptionDetails'].get('text')}")
+        return found.get("result", {}).get("value") or {"ok": False, "reason": "the page gave no answer"}
+
+    result, loading, note = _act(tab, go)
+    return {**result, "loading": loading, "note": note}
 
 
 def fill(tab: Tab, value: str, label: str | None = None,
@@ -369,17 +517,17 @@ def find(tab: Tab, needle: str) -> list[dict[str, Any]]:
     return evaluate(tab, JS_FIND.replace("%NEEDLE%", json.dumps(needle))) or []
 
 
-def press_enter(tab: Tab) -> None:
-    for event in ("keyDown", "char", "keyUp"):
-        call(tab.ws_url, "Input.dispatchKeyEvent", {
-            "type": event,
-            "key": "Enter",
-            "code": "Enter",
-            "text": "\r",
-            "windowsVirtualKeyCode": 13,
-            "nativeVirtualKeyCode": 13,
-        }, timeout=8)
-        time.sleep(0.03)
+def press_enter(tab: Tab) -> str:
+    """Press Enter in the page. Returns a note about any message box it brought up."""
+    def go(page: Page) -> None:
+        for event in ("keyDown", "char", "keyUp"):
+            page.post("Input.dispatchKeyEvent", {
+                "type": event, "key": "Enter", "code": "Enter", "text": "\r",
+                "windowsVirtualKeyCode": 13, "nativeVirtualKeyCode": 13,
+            })
+            time.sleep(0.03)
+
+    return _act(tab, go)[2]
 
 
 def scroll(tab: Tab, amount: int = 600) -> None:
@@ -393,20 +541,18 @@ def screenshot(tab: Tab) -> str:
 
 def upload(tab: Tab, paths: list[str], selector: str | None = None) -> dict[str, Any]:
     """Attach local files to a file input, the way a person would pick them."""
-    document = call(tab.ws_url, "DOM.getDocument", {"depth": 1})
-    root = document.get("root", {}).get("nodeId")
-    if not root:
-        raise BrowserError("could not read the page's DOM")
-
-    node = call(tab.ws_url, "DOM.querySelector", {
-        "nodeId": root,
-        "selector": selector or "input[type=file]",
-    })
-    node_id = node.get("nodeId")
-    if not node_id:
-        raise BrowserError("this page has no file input to attach to")
-
-    call(tab.ws_url, "DOM.setFileInputFiles", {"nodeId": node_id, "files": paths})
+    page = Page(tab)
+    try:
+        root = page.send("DOM.getDocument", {"depth": 1}).get("root", {}).get("nodeId")
+        if not root:
+            raise BrowserError("could not read the page's DOM")
+        node_id = page.send("DOM.querySelector", {
+            "nodeId": root, "selector": selector or "input[type=file]"}).get("nodeId")
+        if not node_id:
+            raise BrowserError("this page has no file input to attach to")
+        page.send("DOM.setFileInputFiles", {"nodeId": node_id, "files": paths})
+    finally:
+        page.close()
     return {"ok": True, "files": [Path(p).name for p in paths]}
 
 
@@ -419,4 +565,11 @@ def handle_dialog(tab: Tab, accept: bool, text: str | None = None) -> None:
     params: dict[str, Any] = {"accept": accept}
     if text is not None:
         params["promptText"] = text
-    call(tab.ws_url, "Page.handleJavaScriptDialog", params, timeout=8)
+    page = _asking.pop(tab.id, None)
+    if page is None:
+        call(tab.ws_url, "Page.handleJavaScriptDialog", params, timeout=8)
+        return
+    try:
+        page.send("Page.handleJavaScriptDialog", params, timeout=8)
+    finally:
+        page.close()

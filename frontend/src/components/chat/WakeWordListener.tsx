@@ -18,11 +18,12 @@ export function WakeWordListener() {
   const applyServerEvent = useSession((s) => s.applyServerEvent)
 
   // Only while connected, never mid push-to-talk (that has the mic), and
-  // muted whenever the agent is talking/transcribing/working so it cannot
-  // hear itself.
+  // muted whenever the agent is talking or working so it cannot hear itself.
+  // Not while transcribing: people say "Paradox", pause, then ask, and the
+  // question used to be thrown away because the name was still being read.
   useWakeWord({
     enabled: wakeWordEnabled && !preview && connection === 'online' && !pushToTalk,
-    muted: running || voiceState === 'speaking' || voiceState === 'transcribing',
+    muted: running || voiceState === 'speaking',
     onError: (message) => applyServerEvent({ type: 'error', message }),
   })
 

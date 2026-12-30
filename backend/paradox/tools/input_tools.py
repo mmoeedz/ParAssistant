@@ -36,11 +36,16 @@ def _active_title() -> str:
 
 def click_element(name: str, control: str | None = None, window: str | None = None,
                   double: bool = False) -> ToolResult:
-    target = win.find_windows(window)[0] if window and win.find_windows(window) else win.active_window()
+    target = _target(window)
     if not target:
-        return ToolResult.fail("no window to click in")
+        return ToolResult.fail(f"no open window matches {window!r}" if window else "no window to click in")
+
+    # In front first: a minimized or covered window has its controls elsewhere.
+    if not win.focus_window(target.hwnd):
+        return _not_in_front(target, "nothing was clicked")
 
     matches = uia.find_elements(target.hwnd, name=name, control=control)
+    matches = [m for m in matches if m.name.lower() == name.lower()] or matches
     if not matches:
         return ToolResult.fail(
             f"no control called {name!r} in {target.title!r}. Call read_window to see what exists.",
@@ -59,9 +64,15 @@ def click_element(name: str, control: str | None = None, window: str | None = No
         return ToolResult.fail(f"{element.name!r} is disabled right now",
                                label=f"{element.name!r} is disabled")
 
-    win.focus_window(target.hwnd)
+    hit = win.window_at(*element.center)
+    if not win.belongs(hit, target):
+        return ToolResult.fail(
+            f"{element.name!r} is covered by {hit.title if hit else 'something'!r}, so nothing was "
+            f"clicked. Move or close what is in the way, or scroll {element.name!r} into view.",
+            label=f"{element.name!r} is covered",
+        )
     win.click(*element.center, double=double)
-    time.sleep(0.35)
+    time.sleep(0.15)
 
     return ToolResult(
         ok=True,
@@ -72,20 +83,35 @@ def click_element(name: str, control: str | None = None, window: str | None = No
     )
 
 
+def _target(window: str | None) -> win.WindowInfo | None:
+    if not window:
+        return win.active_window()
+    return next(iter(win.app_windows(window) or win.find_windows(window)), None)
+
+
+def _not_in_front(target: win.WindowInfo, so: str) -> ToolResult:
+    return ToolResult.fail(
+        f"{target.title!r} could not be brought to the front ({_active_title()!r} is there), so {so}. "
+        "Try once more; if it stays that way, ask the user to click the window.",
+        label=f"Could not reach {target.title}",
+    )
+
+
 def click(x: int, y: int, button: str = "left", double: bool = False,
           label: str | None = None) -> ToolResult:
     width, height = win.screen_size()
     if not (0 <= x < width and 0 <= y < height):
         return ToolResult.fail(f"({x}, {y}) is off screen; the screen is {width}x{height}")
 
+    hit = win.window_at(x, y)
     win.click(x, y, button=button, double=double)  # type: ignore[arg-type]
-    time.sleep(0.3)
+    time.sleep(0.15)
     what = label or f"({x}, {y})"
     return ToolResult(
         ok=True,
-        summary=f"{'double-' if double else ''}{button}-clicked {what}. "
-                f"Foreground is now {_active_title()!r}.",
-        evidence=f"clicked {x},{y}",
+        summary=f"{'double-' if double else ''}{button}-clicked {what}, which is in "
+                f"{hit.title if hit else 'the desktop'!r}. Foreground is now {_active_title()!r}.",
+        evidence=f"clicked {x},{y} in {hit.title if hit else 'the desktop'}"[:90],
         label=f"Clicked {what}",
     )
 
@@ -100,7 +126,14 @@ def _normalize_enter(text: str) -> str:
     return text.replace("\\n", "\n")
 
 
-def type_text(text: str) -> ToolResult:
+def type_text(text: str, window: str | None = None) -> ToolResult:
+    if window:
+        target = _target(window)
+        if not target:
+            return ToolResult.fail(f"no open window matches {window!r}, so nothing was typed")
+        if not win.belongs(win.active_window(), target) and not win.focus_window(target.hwnd):
+            return _not_in_front(target, "nothing was typed")
+
     focused = uia.focused_element(win.active_window().hwnd) if win.active_window() else None
 
     if focused and focused.is_password:
@@ -130,7 +163,13 @@ def type_text(text: str) -> ToolResult:
     )
 
 
-def press_keys(keys: str, repeat: int = 1) -> ToolResult:
+def press_keys(keys: str, repeat: int = 1, window: str | None = None) -> ToolResult:
+    if window:
+        target = _target(window)
+        if not target:
+            return ToolResult.fail(f"no open window matches {window!r}, so nothing was pressed")
+        if not win.belongs(win.active_window(), target) and not win.focus_window(target.hwnd):
+            return _not_in_front(target, "nothing was pressed")
     try:
         for _ in range(max(1, min(repeat, 40))):
             win.press_keys(keys)
@@ -219,10 +258,13 @@ TOOLS = [
     Tool(
         name="type_text",
         description=(
-            "Type text into whatever has keyboard focus. Focus the right window and field first. "
-            "Refuses to type into password fields."
+            "Type text into the focused field of a window. Name the window: it is brought to the "
+            "front first, and nothing is typed if that fails. Refuses to type into password fields."
         ),
-        schema=schema({"text": string("Exact text to type. Use \\n for Enter.")}, ["text"]),
+        schema=schema({
+            "text": string("Exact text to type. Use \\n for Enter."),
+            "window": string("The app or window title the text is meant for."),
+        }, ["text", "window"]),
         handler=type_text,
         category="input_control",
         label=lambda a: f"Typing {_normalize_enter(a.get('text') or '')[:32]!r}",
@@ -231,10 +273,12 @@ TOOLS = [
         name="press_keys",
         description=(
             "Press a key or chord: 'enter', 'ctrl+s', 'alt+tab', 'win+e', 'ctrl+shift+n'. "
-            "Also media and volume keys."
+            "Name the window unless it is a shortcut for Windows itself, such as win+e: it is "
+            "brought to the front first, and nothing is pressed if that fails."
         ),
         schema=schema({
             "keys": string("The chord, joined with '+'."),
+            "window": string("The app or window title the keys are meant for."),
             "repeat": integer("How many times. Default 1."),
         }, ["keys"]),
         handler=press_keys,

@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import ctypes
 import io
+import re
 import time
 from ctypes import wintypes
 from dataclasses import dataclass, asdict
@@ -239,6 +240,14 @@ def _info(hwnd: int) -> WindowInfo:
                       pid=pid, state=_state(hwnd), rect=win32gui.GetWindowRect(hwnd))
 
 
+def _cloaked(hwnd: int) -> bool:
+    """Hidden by Windows itself, although it counts as visible."""
+    value = ctypes.c_int(0)
+    ctypes.windll.dwmapi.DwmGetWindowAttribute(
+        wintypes.HWND(hwnd), 14, ctypes.byref(value), ctypes.sizeof(value))  # DWMWA_CLOAKED
+    return bool(value.value)
+
+
 def list_windows(include_untitled: bool = False) -> list[WindowInfo]:
     """Visible top-level windows, front-most first."""
     found: list[WindowInfo] = []
@@ -252,6 +261,10 @@ def list_windows(include_untitled: bool = False) -> list[WindowInfo]:
         # Skip tool windows and the desktop shell layers.
         ex = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
         if ex & win32con.WS_EX_TOOLWINDOW:
+            return True
+        # Store apps keep a hidden twin of their window. Counting it made one
+        # Calculator look like two, the second of which could never be closed.
+        if _cloaked(hwnd):
             return True
         found.append(_info(hwnd))
         return True
@@ -273,33 +286,85 @@ def find_windows(query: str) -> list[WindowInfo]:
             if q in w.title.lower() or q in w.process.lower().removesuffix(".exe")]
 
 
+def words(text: str) -> str:
+    """Lower case, words only: what two names of the same app have in common."""
+    return " ".join(re.findall(r"[^\W_]+", text.lower()))
+
+
+def app_windows(name: str) -> list[WindowInfo]:
+    """Open windows of an app, going by its name.
+
+    Stricter than find_windows: the app is what a title ends with ("notes.txt -
+    Notepad") or the program behind the window, so a web page that merely
+    mentions Notepad is not Notepad.
+    """
+    wanted = words(name)
+    if not wanted:
+        return []
+    return [w for w in list_windows()
+            if f" {words(w.title)}".endswith(f" {wanted}")
+            or words(w.process.lower().removesuffix(".exe")) == wanted]
+
+
 def focus_window(hwnd: int) -> bool:
     """Bring a window to the foreground and confirm it actually got there."""
     if win32gui.IsIconic(hwnd):
         win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+    elif win32gui.GetForegroundWindow() == hwnd:
+        return True
 
-    try:
-        # Windows refuses SetForegroundWindow from a background thread unless
-        # the input queues are attached, so attach to the current foreground.
-        fg = win32gui.GetForegroundWindow()
-        cur_thread = ctypes.windll.kernel32.GetCurrentThreadId()
-        fg_thread, _ = win32process.GetWindowThreadProcessId(fg) if fg else (0, 0)
-        if fg_thread and fg_thread != cur_thread:
-            user32.AttachThreadInput(fg_thread, cur_thread, True)
-            try:
-                win32gui.SetForegroundWindow(hwnd)
-            finally:
-                user32.AttachThreadInput(fg_thread, cur_thread, False)
-        else:
-            win32gui.SetForegroundWindow(hwnd)
-    except Exception:
+    for attempt in (_attach_and_raise, _raise_after_input):
         try:
-            win32gui.BringWindowToTop(hwnd)
-        except Exception:
-            return False
+            attempt(hwnd)
+        except Exception:  # noqa: BLE001 - refused; whether it worked is checked below
+            pass
+        deadline = time.monotonic() + 0.4
+        while time.monotonic() < deadline:
+            if win32gui.GetForegroundWindow() == hwnd:
+                return True
+            time.sleep(0.02)
+    return False
 
-    time.sleep(0.25)
-    return win32gui.GetForegroundWindow() == hwnd
+
+def _attach_and_raise(hwnd: int) -> None:
+    # Windows refuses SetForegroundWindow from a background thread unless
+    # the input queues are attached, so attach to the current foreground.
+    fg = win32gui.GetForegroundWindow()
+    cur_thread = ctypes.windll.kernel32.GetCurrentThreadId()
+    fg_thread, _ = win32process.GetWindowThreadProcessId(fg) if fg else (0, 0)
+    if not fg_thread or fg_thread == cur_thread:
+        win32gui.SetForegroundWindow(hwnd)
+        return
+    user32.AttachThreadInput(fg_thread, cur_thread, True)
+    try:
+        win32gui.SetForegroundWindow(hwnd)
+    finally:
+        user32.AttachThreadInput(fg_thread, cur_thread, False)
+
+
+def _raise_after_input(hwnd: int) -> None:
+    # The last program to produce input may take the foreground. An empty mouse
+    # event moves and presses nothing, and makes that this one.
+    _send(_mouse_event(0))
+    win32gui.BringWindowToTop(hwnd)
+    win32gui.SetForegroundWindow(hwnd)
+
+
+def window_at(x: int, y: int) -> WindowInfo | None:
+    """The window a click at this point would land in."""
+    hwnd = user32.WindowFromPoint(wintypes.POINT(x, y))
+    top = user32.GetAncestor(hwnd, 2) if hwnd else 0  # GA_ROOT
+    return _info(top) if top else None
+
+
+def belongs(found: WindowInfo | None, target: WindowInfo) -> bool:
+    """Whether `found` is `target`, or a menu or dialog that came out of it."""
+    if found is None:
+        return False
+    if found.hwnd == target.hwnd or user32.GetAncestor(found.hwnd, 3) == target.hwnd:  # GA_ROOTOWNER
+        return True
+    # A menu has no title of its own; another window of the same program does.
+    return found.pid == target.pid and not found.title
 
 
 def window_action(hwnd: int, action: str) -> None:

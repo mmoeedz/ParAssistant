@@ -21,12 +21,15 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import hashlib
 import logging
 import os
+import re
 import tempfile
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
 
@@ -51,10 +54,27 @@ GOOGLE_CREDENTIALS_FILE = os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
 
 # SAPI stream mode: create for write.
 _SSFM_CREATE_FOR_WRITE = 3
+# SAPI speak flags: return at once; drop whatever is still being said.
+_SVSF_ASYNC, _SVSF_PURGE = 1, 2
+
+# A provider that just failed goes to the back of the queue this long, so a
+# service that is down does not add its timeout to every single reply.
+REST = 600.0
+_resting: dict[str, float] = {}
 
 # One reply at a time: a second reply queues behind the first instead of the
 # two talking over each other.
 _speaking = threading.Lock()
+# Counts the calls to stop(). A reply remembers the number it started with and
+# goes quiet as soon as that is no longer the current one.
+_stops = 0
+
+# Short replies ("Done.") come up again and again. Keeping their audio makes
+# them instant instead of a second and a half away.
+PHRASE_MAX = 40
+KEEP_PHRASES = 200
+COMMON = ("Done.", "Paused.", "Playing.", "Next track.")
+_renders = ThreadPoolExecutor(max_workers=4, thread_name_prefix="paradox-tts-render")
 
 
 def _google_client():
@@ -98,11 +118,15 @@ def available() -> dict[str, bool]:
 
 
 def candidates(preferred: str | None = None) -> list[str]:
-    """Usable providers, the preferred one first, then the rest in ORDER."""
+    """Usable providers: the preferred one first, then the rest in ORDER.
+
+    One that failed a moment ago is still offered, but only after the others.
+    """
     ready = available()
     first = (preferred or DEFAULT_PROVIDER).lower()
     ordered = [first] + [p for p in ORDER if p != first]
-    return [p for p in ordered if ready.get(p)]
+    now = time.monotonic()
+    return sorted((p for p in ordered if ready.get(p)), key=lambda p: _resting.get(p, 0.0) > now)
 
 
 def active_provider() -> str | None:
@@ -183,10 +207,13 @@ def speak(text: str, provider: str | None = None, voice: str | None = None,
             on_done()
         return
 
+    turn = _stops
+
     def run() -> None:
         try:
             with _speaking:
-                _speak_now(text, provider, voice)
+                if turn == _stops:
+                    _speak_now(text, provider, voice, turn)
         except Exception:  # noqa: BLE001 - logged; a reply must never crash the agent
             log.warning("could not speak the reply", exc_info=True)
         finally:
@@ -199,26 +226,91 @@ def speak(text: str, provider: str | None = None, voice: str | None = None,
         threading.Thread(target=run, daemon=True, name="paradox-tts").start()
 
 
-def _speak_now(text: str, provider: str | None, voice: str | None) -> None:
+def stop() -> None:
+    """Go quiet at once: the reply being read, and any waiting behind it."""
+    global _stops
+    _stops += 1
+
+
+def warm_up() -> None:
+    """Have the most common replies ready, so the first "Done." is instant too."""
+    def run() -> None:
+        name = next(iter(candidates()), None)
+        for phrase in COMMON if name in ("google", "edge") else ():
+            try:
+                _phrase(phrase, name, None)
+            except Exception:  # noqa: BLE001 - only an optimisation
+                log.debug("could not prepare %r", phrase, exc_info=True)
+                return
+
+    threading.Thread(target=run, daemon=True, name="paradox-tts-warm").start()
+
+
+def pieces(text: str, size: int = 220) -> list[str]:
+    """A reply cut at sentence ends: the first sentence alone, then bigger parts.
+
+    The first is what the user is waiting for, so it is kept short; the others
+    are rendered while it plays, and fewer cuts sound more natural.
+    """
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?…])\s+(?=[^\sa-z])|\n+", text) if s.strip()]
+    out: list[str] = []
+    for sentence in sentences:
+        # Nothing under a dozen letters starts alone: "Dr." is not a sentence.
+        if out and (len(out[-1]) < 12 or (len(out) > 1 and len(out[-1]) + len(sentence) < size)):
+            out[-1] += " " + sentence
+        else:
+            out.append(sentence)
+    return out
+
+
+def _phrase(text: str, provider: str, voice: str | None) -> Path:
+    """`text` as an audio file, from the kept phrases when it is a short one."""
+    if len(text) > PHRASE_MAX:
+        return _render(text, None, provider, voice)
+    key = hashlib.sha1(f"{provider}|{_voice_for(provider, voice)}|{text}".encode()).hexdigest()[:20]
+    folder = OUT_DIR / "phrases"
+    kept = folder / f"{key}{'.wav' if provider == 'google' else '.mp3'}"
+    if not kept.exists():
+        folder.mkdir(parents=True, exist_ok=True)
+        # Under another name until complete, so a half-written one never plays.
+        fresh = _render(text, kept.with_name(f"{uuid.uuid4().hex}{kept.suffix}"), provider, voice)
+        os.replace(fresh, kept)
+        for stale in sorted(folder.iterdir(), key=lambda p: p.stat().st_mtime)[:-KEEP_PHRASES]:
+            stale.unlink(missing_ok=True)
+    return kept
+
+
+def _speak_now(text: str, provider: str | None, voice: str | None, turn: int) -> None:
+    left = pieces(text)
     tried: list[str] = []
     for name in candidates(provider):
+        chosen = voice if provider == name else None
         try:
             if name == "sapi":
-                _sapi_speak(text, _voice_for(name, voice if provider == "sapi" else None))
+                _sapi_speak(" ".join(left), _voice_for(name, chosen), turn)
             else:
-                path = speak_to_file(text, provider=name,
-                                     voice=voice if provider == name else None, fallback=False)
-                _play(path)
-            log.info("spoke %d chars via %s", len(text), name)
+                # All parts are asked for at once: the first plays as soon as it
+                # is there, and the next is ready by the time it ends.
+                parts = [_renders.submit(_phrase, piece, name, chosen) for piece in left]
+                for part in parts:
+                    path = part.result()
+                    if turn != _stops:
+                        for waiting in parts:
+                            waiting.cancel()
+                        break
+                    _play(path, turn)
+                    left = left[1:]  # should the next one fail, do not say this again
+            log.info("%s %d chars via %s", "spoke" if turn == _stops else "was stopped in", len(text), name)
             return
         except Exception as exc:  # noqa: BLE001
+            _resting[name] = time.monotonic() + REST
             tried.append(f"{name}: {exc}")
             log.info("tts provider %s failed, trying the next: %s", name, exc)
     raise RuntimeError("no speech engine could speak: " + "; ".join(tried) if tried
                        else "no speech engine is available")
 
 
-def _sapi_speak(text: str, voice: str | None) -> None:
+def _sapi_speak(text: str, voice: str | None, turn: int) -> None:
     import pythoncom
     import win32com.client
 
@@ -226,7 +318,11 @@ def _sapi_speak(text: str, voice: str | None) -> None:
     try:
         engine = win32com.client.Dispatch("SAPI.SpVoice")
         _select_sapi_voice(engine, voice)
-        engine.Speak(text)
+        engine.Speak(text, _SVSF_ASYNC)
+        while not engine.WaitUntilDone(50):
+            if turn != _stops:
+                engine.Speak("", _SVSF_ASYNC | _SVSF_PURGE)
+                return
     finally:
         pythoncom.CoUninitialize()
 
@@ -330,29 +426,27 @@ def _render(text: str, path: Path | None, provider: str, voice: str | None) -> P
     return target
 
 
-def _play(path: Path) -> None:
-    """Play an audio file to the end, without opening a window.
+def _play(path: Path, turn: int) -> None:
+    """Play an audio file to the end, or until stop(), without opening a window.
 
-    `.wav` goes through winsound; `.mp3` through the Windows MCI player, which
-    blocks until playback ends — handing it to the default app instead used
-    to open a media player window and return at once, so nothing could tell
+    Through the Windows MCI player: handing the file to the default app instead
+    used to open a media player window and return at once, so nothing could tell
     when the reply had finished.
     """
-    if path.suffix.lower() == ".wav":
-        import winsound
-
-        winsound.PlaySound(str(path), winsound.SND_FILENAME)
-        return
-
     mci = ctypes.windll.winmm.mciSendStringW
     alias = f"pdx{uuid.uuid4().hex[:8]}"
     error = mci(f'open "{path}" type mpegvideo alias {alias}', None, 0, 0)
     if error:
         raise RuntimeError(f"Windows could not open {path.name} for playback (MCI {error})")
     try:
-        error = mci(f"play {alias} wait", None, 0, 0)
+        error = mci(f"play {alias}", None, 0, 0)
         if error:
             raise RuntimeError(f"Windows could not play {path.name} (MCI {error})")
+        mode = ctypes.create_unicode_buffer(32)
+        while turn == _stops:
+            time.sleep(0.03)
+            if mci(f"status {alias} mode", mode, 32, 0) or mode.value not in ("playing", "seeking"):
+                break
     finally:
         mci(f"close {alias}", None, 0, 0)
 

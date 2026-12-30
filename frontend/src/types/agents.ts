@@ -105,7 +105,7 @@ export const AGENTS: AgentDef[] = [
     station: STATIONS.files,
     home: { x: 146, y: 292 },
     tools: [
-      'current_selection', 'find_files', 'recent_files', 'open_file',
+      'current_selection', 'find_files', 'recent_files', 'read_file', 'write_file', 'open_file',
       'file_operation', 'extract_archive', 'clipboard',
     ],
   },

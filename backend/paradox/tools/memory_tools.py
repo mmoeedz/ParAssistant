@@ -125,8 +125,9 @@ TOOLS = [
     Tool(
         name="speak",
         description=(
-            "Say something out loud through the speakers. For answering hands-free, not for "
-            "narrating what you are doing."
+            "Read a given text out loud, when the user asks for something to be read or said. "
+            "Not for answering: your reply is read aloud already, so answering with this says "
+            "everything twice. Not for narrating what you are doing either."
         ),
         schema=schema({"text": string("What to say.")}, ["text"]),
         handler=speak,

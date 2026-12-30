@@ -6,18 +6,21 @@ import asyncio
 import json
 import logging
 import re
+import threading
+import time
 from typing import Any
 
 import websockets
 from websockets.asyncio.server import ServerConnection, serve
 
 from . import memory, news, protocol, telemetry
-from .computer import media
+from .computer import files, media
 from .agent import Controller
 from .config import CONFIG
 from .models import ModelClient, ModelUnavailable, create_model
 from .permissions import Permissions
 from .tools import Registry, Tool, build_registry
+from .voice import tts
 
 log = logging.getLogger("paradox.server")
 
@@ -30,8 +33,8 @@ NO_MODEL_HINT = (
 def _after_wake_word(text: str, wake_word: str) -> str | None:
     """The command spoken after the wake word, or None if it was never said.
 
-    "" is a valid return (the user said only the wake word) and is treated by
-    the caller the same as None — there is nothing to act on either way.
+    "" means the user said only the wake word: whatever they say next is the
+    command (see `_wake_command`).
     """
     if not text or not wake_word:
         return None
@@ -39,6 +42,10 @@ def _after_wake_word(text: str, wake_word: str) -> str | None:
     if not match:
         return None
     return text[match.end():].strip(" ,.!:;-—")
+
+
+# After "Paradox" on its own, what is said within this many seconds is for us.
+WAKE_FOLLOW_UP = 8.0
 
 
 class Session:
@@ -62,6 +69,12 @@ class Session:
         # Always-listening reports "no speech-to-text" once, not per utterance.
         self._wake_warned = False
         self._voice_jobs: set[asyncio.Task[None]] = set()
+        # Always-listening: when the utterance being recorded began, the one
+        # being transcribed before it, and until when a sentence without the
+        # wake word still counts because the wake word was just said alone.
+        self._wake_began = 0.0
+        self._wake_last: asyncio.Task[None] | None = None
+        self._wake_open_until = 0.0
         self.speak_replies = True
         self.wake_word = "paradox"
         self.controller = Controller(self)
@@ -247,6 +260,8 @@ class Session:
             ))
             return
 
+        tts.stop()  # they have moved on from the reply still being read out
+
         # A new instruction supersedes whatever is running (spec: "Open Spotify instead").
         if self.task_handle and not self.task_handle.done():
             self.task_handle.cancel()
@@ -258,6 +273,7 @@ class Session:
         self.task_handle = asyncio.create_task(self.controller.handle(text))
 
     def _on_cancel(self) -> None:
+        tts.stop()
         for future in self.pending_confirmations.values():
             if not future.done():
                 future.set_result(False)
@@ -282,6 +298,7 @@ class Session:
             if self.voice_session is not None:  # a stop that never arrived
                 self.voice_session.abort()
             self.voice_wake_mode = bool(event.get("wake"))
+            self._wake_began = time.monotonic()
             # Opens the transcription session right away. With Google Cloud
             # audio is transcribed as it arrives, so most of the work is done
             # by the time the user finishes talking; with Gemini it is
@@ -343,11 +360,34 @@ class Session:
 
         # Off the read loop: transcription takes seconds, and while it runs
         # this connection must still hear Stop, approvals and pings.
-        job = asyncio.create_task(self._finish_voice(session, wake_mode))
+        if wake_mode:
+            job = asyncio.create_task(self._finish_voice(
+                session, True, began=self._wake_began, ended=time.monotonic(),
+                previous=self._wake_last))
+            self._wake_last = job
+        else:
+            job = asyncio.create_task(self._finish_voice(session, False))
         self._voice_jobs.add(job)
         job.add_done_callback(self._voice_jobs.discard)
 
-    async def _finish_voice(self, session: Any, wake_mode: bool) -> None:
+    def _wake_command(self, text: str, began: float, ended: float) -> str | None:
+        """What an always-listening utterance asks for, or None to ignore it.
+
+        People say "Paradox", wait to see whether it is listening, and only then
+        ask. The pause ends the utterance, so the name and the question arrive
+        separately; without this both were dropped and nothing ever answered.
+        """
+        command = _after_wake_word(text, self.wake_word)
+        if command is None and text and began <= self._wake_open_until:
+            command = text
+        if command is not None:  # a cough or background talk leaves it as it was
+            self._wake_open_until = 0.0 if command else ended + WAKE_FOLLOW_UP
+        return command or None
+
+    async def _finish_voice(
+        self, session: Any, wake_mode: bool, *, began: float = 0.0, ended: float = 0.0,
+        previous: asyncio.Task[None] | None = None,
+    ) -> None:
         self.send(protocol.voice_state("transcribing"))
         try:
             result = await asyncio.to_thread(session.finish)
@@ -364,8 +404,11 @@ class Session:
         if wake_mode:
             # Always-listening: every utterance gets transcribed, but only
             # the part after the wake word is ever acted on — ambient speech
-            # that never says "paradox" is dropped here, silently.
-            command = _after_wake_word(text, self.wake_word)
+            # that never says "paradox" is dropped here, silently. A later
+            # utterance can be transcribed first, so take them in order.
+            if previous is not None and not previous.done():
+                await asyncio.wait({previous})
+            command = self._wake_command(text, began, ended)
             if not command:
                 return
             log.info("wake word heard, transcribed %.1fs of audio: %r",
@@ -505,6 +548,8 @@ async def run() -> None:
     from .voice import stt
 
     stt.warm_up()
+    tts.warm_up()
+    threading.Thread(target=files.start_apps, daemon=True).start()
 
     log.info("%d tools ready", len(registry))
     log.info("listening on ws://%s:%d%s", CONFIG.host, CONFIG.port, CONFIG.path)

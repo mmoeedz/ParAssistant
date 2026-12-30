@@ -22,7 +22,7 @@ A Windows AI computer assistant. You say what you want; it works out how.
 | 10 | Security, permissions, recovery | **built** — tiers, escalation, loop detection, retries |
 | 11 | Polish | ongoing — incl. the now-playing bar over the Windows media session |
 
-All eleven stages are implemented: 48 tools across seven agents.
+All eleven stages are implemented: 50 tools across seven agents.
 
 The agent controls the computer for real. With no model key set it still runs, still sees the
 machine, and refuses to act rather than pretending.
@@ -97,7 +97,7 @@ Paradox/
 │   ├── src/types/protocol.ts   ← the contract, defined here
 │   ├── src/types/agents.ts     ← roster, stations, tool→agent map
 │   └── src/components/town/    ← the Agent Town
-└── backend/           Python agent: controller, 48 tools, permissions, memory
+└── backend/           Python agent: controller, 50 tools, permissions, memory
     ├── paradox/agent/          observe → act → verify loop, plus recovery
     ├── paradox/computer/       SendInput, UI Automation, OCR, browser CDP, WhatsApp
     ├── paradox/voice/          speech to text (Gemini / Google Cloud) and text to speech

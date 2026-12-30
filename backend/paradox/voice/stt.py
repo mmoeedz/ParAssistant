@@ -58,9 +58,9 @@ CREDENTIALS_FILE = os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
 
 GEMINI_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
 # Flash-Lite: fast, cheap, and plenty for transcription. The second model is
-# only tried when the first is overloaded or times out.
-GEMINI_MODEL = os.getenv("PARADOX_STT_GEMINI_MODEL", "gemini-3.5-flash-lite")
-GEMINI_FALLBACK_MODEL = os.getenv("PARADOX_STT_GEMINI_FALLBACK", "gemini-3.6-flash")
+# only tried when the first is slow or overloaded.
+GEMINI_MODEL = os.getenv("PARADOX_STT_GEMINI_MODEL", "gemini-3.1-flash-lite")
+GEMINI_FALLBACK_MODEL = os.getenv("PARADOX_STT_GEMINI_FALLBACK", "gemini-3.5-flash-lite")
 # Per attempt, scaled by clip length. Observed in testing: a 4s clip usually
 # comes back in ~1.5s but now and then stalls for 12-35s — sooner moved to
 # the second model than waited out. 10s is the shortest deadline the API
@@ -68,8 +68,8 @@ GEMINI_FALLBACK_MODEL = os.getenv("PARADOX_STT_GEMINI_FALLBACK", "gemini-3.6-fla
 GEMINI_TIMEOUT_BASE = 10.0
 GEMINI_TIMEOUT_PER_AUDIO_SECOND = 0.25
 GEMINI_TIMEOUT_MAX = 20.0
-# Start the fallback model alongside the first if it is this slow to answer.
-HEDGE_AFTER = 3.5
+# Ask again, of the fallback model, if there is no answer after this long.
+HEDGE_AFTER = 2.5
 
 FORCED = os.getenv("PARADOX_STT", "").strip().lower()
 
@@ -358,36 +358,39 @@ def _transcribe_with(model: str, audio: bytes, mime_type: str, timeout: float) -
     raise RuntimeError(f"{model} accepted no thinking level")
 
 
-_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="paradox-stt")
+_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="paradox-stt")
+# A pause before trying again when everything asked so far was turned away.
+_RETRY_PAUSE = 1.0
 
 
 def _gemini_transcribe(audio: bytes, mime_type: str, seconds: float) -> tuple[str, str]:
-    """(transcript, model that produced it). Raises if every model fails.
+    """(transcript, model that produced it). Raises if every attempt fails.
 
-    Hedged: if the first model has not answered within HEDGE_AFTER seconds,
-    the fallback is started alongside it and whichever finishes first wins.
-    Flash-Lite answers a short clip in ~1.5s but in testing stalled to its
-    deadline roughly one request in five; waiting that out before trying the
-    other model made those commands take 12s+ to register.
+    Hedged: whenever nothing has come back for HEDGE_AFTER seconds, or all that
+    was asked has failed, the next round starts, and the first answer wins.
+    Flash-Lite answers a short clip in ~1.2s, but now and then a request stalls
+    or gets a 503. Both clear up within seconds, and a single 503 used to lose
+    the whole utterance.
     """
     timeout = min(GEMINI_TIMEOUT_MAX, GEMINI_TIMEOUT_BASE + GEMINI_TIMEOUT_PER_AUDIO_SECOND * seconds)
-    models = [GEMINI_MODEL] + ([GEMINI_FALLBACK_MODEL] if GEMINI_FALLBACK_MODEL != GEMINI_MODEL else [])
+    second = [GEMINI_FALLBACK_MODEL] if GEMINI_FALLBACK_MODEL != GEMINI_MODEL else []
+    rounds = [[GEMINI_MODEL], second or [GEMINI_MODEL], [GEMINI_MODEL], [*second, GEMINI_MODEL]]
 
     running: dict[Future[str], str] = {}
     errors: list[str] = []
 
     def launch() -> None:
-        model = models[len(running) + len(errors)]
-        running[_pool.submit(_transcribe_with, model, audio, mime_type, timeout)] = model
+        for model in rounds.pop(0):
+            running[_pool.submit(_transcribe_with, model, audio, mime_type, timeout)] = model
 
     launch()
-    while running:
-        more_to_try = len(running) + len(errors) < len(models)
-        done, _ = wait(running, timeout=HEDGE_AFTER if more_to_try else None,
-                       return_when=FIRST_COMPLETED)
+    while running or rounds:
+        if not running:
+            time.sleep(_RETRY_PAUSE)
+            launch()
+        done, _ = wait(running, timeout=HEDGE_AFTER if rounds else None, return_when=FIRST_COMPLETED)
         if not done:
-            log.info("%s is slow to transcribe; asking %s too",
-                     GEMINI_MODEL, models[len(running) + len(errors)])
+            log.info("%s is slow to transcribe; asking again", GEMINI_MODEL)
             launch()
             continue
         for future in done:
@@ -397,8 +400,6 @@ def _gemini_transcribe(audio: bytes, mime_type: str, seconds: float) -> tuple[st
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"{model}: {str(exc)[:160]}")
                 log.info("Gemini transcription failed on %s: %s", model, str(exc)[:200])
-        if not running and len(errors) < len(models):
-            launch()  # the first one failed outright — no point waiting to hedge
     raise RuntimeError("Gemini could not transcribe the recording — " + "; ".join(errors))
 
 

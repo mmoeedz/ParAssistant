@@ -136,6 +136,7 @@ refuses to act rather than pretending.
 | `PARADOX_PROVIDER` | auto-detected | Force `anthropic` / `openai` / `google` when more than one key is set. |
 | `PARADOX_MODEL` | per-provider default | Any model id the chosen provider serves. |
 | `PARADOX_EFFORT` | `high` | `low`–`max`. Anthropic only. |
+| `PARADOX_GEMINI_FAST` | `gemini-3.1-flash-lite, gemini-3-flash-preview, gemini-3.5-flash-lite` | Quick Gemini models asked first, in this order; the next one is asked too after 2.5 seconds without an answer, and `PARADOX_MODEL` comes last. `off` uses only `PARADOX_MODEL`. |
 | `PARADOX_GEMINI_THINKING` | `low` | `minimal`/`low`/`medium`/`high`. Gemini only. |
 | `GOOGLE_CLOUD_API_KEY` | — | A **Cloud** API key (Speech-to-Text + Text-to-Speech APIs enabled, billing on) for voice. **Not the same key/product as `GEMINI_API_KEY`** — that one is the Generative Language API and cannot call Cloud Speech/TTS. |
 | `GOOGLE_APPLICATION_CREDENTIALS` | — | Alternative to the key above: path to a service-account JSON file, if that's how your GCP project is set up. |

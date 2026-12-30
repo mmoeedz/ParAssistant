@@ -7,9 +7,11 @@ without asking the user which file they meant.
 
 from __future__ import annotations
 
+import difflib
 import os
 import shutil
 import subprocess
+import threading
 import time
 import zipfile
 from dataclasses import dataclass
@@ -209,7 +211,12 @@ _start_apps_at: float = 0.0
 def start_apps(refresh: bool = False) -> list[tuple[str, str]]:
     """Everything on the Start menu, as (name, AppID) — desktop and Store apps."""
     global _start_apps_cache, _start_apps_at
-    if _start_apps_cache and not refresh and time.time() - _start_apps_at < 300:
+    if _start_apps_cache and not refresh:
+        if time.time() - _start_apps_at >= 300:
+            # Reading it takes a second or two; answer from the last list and
+            # have the new one ready for next time.
+            _start_apps_at = time.time()
+            threading.Thread(target=start_apps, args=(True,), daemon=True).start()
         return _start_apps_cache
 
     try:
@@ -274,10 +281,12 @@ def launch(target: str) -> str:
         subprocess.Popen([exe])
         return f"launched {exe}"
 
+    names = {n.lower(): n for n, _ in start_apps()}
+    close = difflib.get_close_matches(raw.lower(), names, n=5, cutoff=0.5)
     raise FileNotFoundError(
         f"nothing on this machine matches {raw!r}. "
-        f"Closest Start menu entries: "
-        f"{', '.join(n for n, _ in start_apps()[:8]) or 'none found'}"
+        + (f"Installed apps with a similar name: {', '.join(names[c] for c in close)}." if close
+           else "No installed app has a similar name.")
     )
 
 

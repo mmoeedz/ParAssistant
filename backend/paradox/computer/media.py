@@ -21,7 +21,7 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 # PlaybackStatus, from Windows.Media.Control
-_STATUS = {0: "closed", 1: "opened", 2: "changing", 3: "stopped", 4: "paused", 5: "playing"}
+_STATUS = {0: "closed", 1: "opened", 2: "changing", 3: "stopped", 4: "playing", 5: "paused"}
 
 # Album art is a few hundred KB and only changes with the track. Decode it once.
 _art_key: tuple[str, str] | None = None
@@ -238,7 +238,11 @@ async def _control(action: str) -> bool:
         return False
 
     match action:
-        case "play" | "pause" | "toggle":
+        case "play":  # not toggle: "play" while playing used to pause it
+            return bool(await session.try_play_async())
+        case "pause":
+            return bool(await session.try_pause_async())
+        case "toggle":
             return bool(await session.try_toggle_play_pause_async())
         case "next":
             return bool(await session.try_skip_next_async())
@@ -247,6 +251,48 @@ async def _control(action: str) -> bool:
         case "stop":
             return bool(await session.try_stop_async())
     raise ValueError(f"unknown media action: {action}")
+
+
+async def _brief() -> tuple[str, str, str] | None:
+    """(status, title, artist), without the album art and progress `_read` works out."""
+    session = await _session()
+    if session is None:
+        return None
+    props = await session.try_get_media_properties_async()
+    status = _STATUS.get(int(session.get_playback_info().playback_status), "stopped")
+    return status, (props.title or "").strip(), (props.artist or "").strip()
+
+
+def command(action: str, wait: float = 2.5) -> tuple[bool, tuple[str, str, str] | None]:
+    """Blocking: do `action` and watch for it to take effect.
+
+    Returns (it visibly worked, what the player says now); (False, None) when
+    no player is open.
+    """
+    async def run() -> tuple[bool, tuple[str, str, str] | None]:
+        before = await _brief()
+        if before is None:
+            return False, None
+        wanted = {"play": "playing", "pause": "paused"}.get(action)
+        if before[0] == wanted:
+            return True, before
+        await _control(action)
+        now = before
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.1)
+            now = await _brief()
+            if action == "stop" and (now is None or now[0] in ("stopped", "closed", "paused")):
+                return True, now
+            if now is None:
+                continue
+            if now[0] == wanted or (action in ("next", "previous") and now[1:] != before[1:]):
+                return True, now
+        return False, now
+
+    if not AVAILABLE:
+        return False, None
+    return asyncio.run(_off_thread(run()))
 
 
 _TICKS_PER_SECOND = 10_000_000  # a WinRT TimeSpan/tick is 100ns

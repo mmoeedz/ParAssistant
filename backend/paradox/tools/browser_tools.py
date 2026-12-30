@@ -102,13 +102,15 @@ def browser_click(text: str | None = None, selector: str | None = None) -> ToolR
             label=f"Could not click {text or selector!r}",
         )
 
-    web.wait_for_load(tab, timeout=12)
+    note = f" {result['note']}" if result.get("note") else ""
+    if result.get("loading"):
+        web.wait_for_load(tab, timeout=12)
     after = web.active_tab()
     moved = after.url != before
     return ToolResult(
         ok=True,
         summary=f"clicked {result['label']!r}. "
-                + (f"The page moved to {after.url}" if moved else f"Still on {after.url}"),
+                + (f"The page moved to {after.url}" if moved else f"Still on {after.url}.") + note,
         evidence=f"clicked {result['label'][:50]!r}" + (f"; now at {after.url[:50]}" if moved else ""),
         label=f"Clicked {result['label'][:40]!r}",
         observation={"activeWindow": f"browser: {after.title or after.url}", "method": "dom"},
@@ -131,12 +133,12 @@ def browser_fill(value: str, label: str | None = None, selector: str | None = No
                                label=f"Could not find the field {label or selector!r}")
 
     if submit:
-        web.press_enter(tab)
+        note = web.press_enter(tab)
         web.wait_for_load(tab, timeout=15)
         after = web.active_tab()
         return ToolResult(
             ok=True,
-            summary=f"typed into {result['label']!r} and submitted. Now on {after.url}",
+            summary=f"typed into {result['label']!r} and submitted. Now on {after.url}. {note}".strip(),
             evidence=f"submitted; now at {after.url[:60]}",
             label=f"Searched {value[:32]!r}",
             observation={"activeWindow": f"browser: {after.title or after.url}", "method": "dom"},
