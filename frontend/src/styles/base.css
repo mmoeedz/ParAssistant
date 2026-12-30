@@ -37,7 +37,7 @@ body {
 
 /* The shell no longer fits the viewport (see layout.css) — let the page
    scroll like a document instead of trapping the overflow. */
-@media (max-width: 1099px), (max-height: 699px) {
+@media (max-width: 1099px), (max-height: 559px) {
   html,
   body {
     height: auto;

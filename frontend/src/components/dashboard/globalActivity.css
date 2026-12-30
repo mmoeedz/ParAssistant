@@ -1,0 +1,296 @@
+/* ------------------------------------------------------ global activity -- */
+
+/* The map is the shape of the world now, so the box that holds it is too. */
+@media (min-width: 1100px) and (min-height: 560px) {
+  .panel--map.ga .map {
+    aspect-ratio: 116.5 / 45;
+  }
+}
+
+.ga__map {
+  position: relative;
+  overflow: clip;
+  /* Run to the panel's own edges, and fade there rather than stop. */
+  margin-inline: calc(-1 * var(--sp-2));
+}
+
+.ga__map .map__svg {
+  overflow: visible;
+}
+
+.ga__traffic {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  will-change: transform;
+}
+
+.ga__earth {
+  will-change: transform;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 5%, #000 95%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 5%, #000 95%, transparent);
+}
+
+.ga__grid {
+  fill: none;
+  stroke: var(--text);
+  stroke-opacity: 0.055;
+  stroke-width: 0.12;
+}
+
+.ga__land {
+  fill: none;
+  stroke: var(--text-dim);
+  stroke-width: 0.6;
+  stroke-linecap: round;
+}
+
+.ga__land--town {
+  stroke: #ffc77d;
+  opacity: 0.5;
+}
+
+/* A resting agent keeps a hairline and a small pin in its colour; a working
+   one gets the full line. Nothing moves unless its agent is working. */
+.ga__route {
+  fill: none;
+  stroke: var(--tone);
+  stroke-width: 0.22;
+  stroke-opacity: 0.2;
+}
+
+.ga__agent[data-on='true'] .ga__route {
+  stroke-width: 0.42;
+  stroke-opacity: 0.5;
+  stroke-dasharray: 100;
+  animation: ga-draw 0.8s var(--ease);
+}
+
+.ga__agent[data-told='true'] .ga__route {
+  stroke-width: 0.6;
+  stroke-opacity: 0.85;
+}
+
+.ga__comet {
+  fill: none;
+  stroke: var(--tone);
+  stroke-width: 0.9;
+  stroke-linecap: round;
+  stroke-dasharray: 3 200;
+  stroke-dashoffset: 3;
+  animation: ga-fly 1.7s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+.ga__core,
+.ga__halo {
+  fill: var(--tone);
+}
+
+.ga__core {
+  opacity: 0.75;
+}
+
+.ga__halo {
+  opacity: 0.14;
+}
+
+.ga__pin[data-on='true'] .ga__core {
+  opacity: 1;
+}
+
+.ga__pin[data-on='true'] .ga__halo {
+  opacity: 0.28;
+}
+
+.ga__ripple {
+  fill: none;
+  stroke: var(--tone);
+  stroke-width: 0.3;
+  animation: ga-ripple 1.7s ease-out infinite;
+}
+
+/* The light column over a busy place, as before. */
+.ga__beam {
+  stroke: var(--tone);
+  stroke-width: 0.55;
+  stroke-linecap: round;
+  opacity: 0.4;
+}
+
+.ga__home-dot {
+  fill: var(--text);
+}
+
+.ga__home-ring {
+  fill: color-mix(in srgb, var(--text) 10%, transparent);
+  stroke: var(--text);
+  stroke-width: 0.25;
+  stroke-opacity: 0.75;
+}
+
+/* The fading trail behind it: same head, longer and fainter. */
+.ga__comet--tail {
+  stroke-width: 0.7;
+  stroke-opacity: 0.45;
+  stroke-dasharray: 13 200;
+  stroke-dashoffset: 13;
+  animation-name: ga-tail;
+}
+
+/* What is being done right now, in the empty South Pacific. */
+.ga__now {
+  position: absolute;
+  left: var(--sp-2);
+  bottom: 5%;
+  /* As far as the coast of Peru. */
+  max-width: 25.5%;
+  display: grid;
+  font-size: min(var(--text-xs), 3.2cqi);
+  line-height: 1.35;
+  color: var(--text-dim);
+  animation: ga-in 280ms var(--ease);
+}
+
+.ga__now b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ga__now span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.ga__now b {
+  font-weight: 600;
+  color: var(--tone, var(--text-dim));
+}
+
+/* ---- the four figures ---- */
+
+.ga__stat + .ga__stat {
+  border-left: 1px solid var(--hairline);
+}
+
+.ga__row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(7px * var(--ui-scale));
+}
+
+.ga__bars,
+.ga__pips,
+.ga__run {
+  display: flex;
+  flex: none;
+}
+
+.ga__bars {
+  align-items: flex-end;
+  gap: 1.5px;
+  height: calc(14px * var(--ui-scale));
+}
+
+.ga__bars i {
+  width: calc(2.5px * var(--ui-scale));
+  height: 2px;
+  border-radius: 1px;
+  background: var(--border-strong);
+  transition: height var(--med) var(--ease);
+}
+
+.ga__bars i[data-on='true'] {
+  background: var(--accent);
+}
+
+/* Four over three, one per agent, in the agent's own colour. */
+.ga__pips {
+  flex-wrap: wrap;
+  width: calc(4 * round(calc(5px * var(--ui-scale)), 1px) + 3 * round(calc(3px * var(--ui-scale)), 1px));
+  gap: round(calc(3px * var(--ui-scale)), 1px);
+}
+
+.ga__pips i {
+  /* Whole pixels, or a dot this small comes out as an oval. */
+  width: round(calc(5px * var(--ui-scale)), 1px);
+  height: round(calc(5px * var(--ui-scale)), 1px);
+  border-radius: 50%;
+  background: var(--tone);
+  opacity: 0.25;
+  transition: opacity var(--med) var(--ease);
+}
+
+.ga__pips i[data-on='true'] {
+  opacity: 1;
+}
+
+.ga__run {
+  width: calc(26px * var(--ui-scale));
+  height: calc(4px * var(--ui-scale));
+  border-radius: 2px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.ga__run i {
+  border-radius: 2px;
+  background: var(--warn);
+  transition: width var(--med) var(--ease);
+}
+
+.ga__ok {
+  display: grid;
+  color: var(--success);
+}
+
+.ga__ok[data-bad='true'] {
+  color: var(--danger);
+}
+
+/* On the narrowest laptops the labels need the whole cell. */
+@container panel (max-width: 23.1em) {
+  .ga__stat + .ga__stat {
+    border-left-color: transparent;
+  }
+}
+
+@container panel (max-width: 19em) {
+  .ga__bars,
+  .ga__pips,
+  .ga__run {
+    display: none;
+  }
+}
+
+.ga__link[data-link='Offline'] {
+  background: var(--text-faint);
+  box-shadow: none;
+}
+
+.ga__link[data-link='Preview'] {
+  background: var(--warn);
+  box-shadow: 0 0 6px var(--warn);
+}
+
+@keyframes ga-draw { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
+@keyframes ga-fly { from { stroke-dashoffset: 3; } to { stroke-dashoffset: -100; } }
+@keyframes ga-tail { from { stroke-dashoffset: 13; } to { stroke-dashoffset: -90; } }
+@keyframes ga-ripple { from { r: 1.05px; opacity: 0.9; } to { r: 4.4px; opacity: 0; } }
+@keyframes ga-in { from { opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .ga__comet,
+  .ga__ripple {
+    display: none;
+  }
+
+  .ga__agent[data-on='true'] .ga__route,
+  .ga__now {
+    animation: none;
+  }
+}

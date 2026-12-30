@@ -22,7 +22,6 @@ import type {
 import {
   AGENTS,
   AGENT_BY_ID,
-  CORRIDOR_Y,
   EMPTY_OVERRIDES,
   WAKE_LINES,
   agentForTool,
@@ -35,6 +34,7 @@ import {
 } from '@/types/agents'
 import { DEFAULT_SETTINGS, type Settings } from '@/types/settings'
 import { projectPosition } from '@/lib/mediaClock'
+import { WAKE_MS, planWalk, positionOn, type Point, type Walk } from '@/lib/walk'
 
 /** The reference has three top-level tabs; everything else lives inside them. */
 export type View = 'command' | 'agents' | 'system'
@@ -58,31 +58,6 @@ export interface ConsoleLine {
 const SETTINGS_KEY = 'paradox.settings.v1'
 const MAX_ACTIVITY = 60
 const MAX_CONSOLE = 200
-
-/** Walk timings, shared by the store's state machine and the town's CSS. */
-export const WAKE_MS = 520
-export const WALK_MS = 900
-
-/**
- * A leg's duration scales with how far it actually travels, so a short hop
- * onto the corridor doesn't take as long as crossing the whole floor on it —
- * both play at roughly the same walking speed instead of the same duration.
- *
- * The speed itself is a relaxed office pace rather than a dash — slow enough
- * that the walk cycle in town.css (keyed off this same number, see
- * `WALK_UNITS_PER_MS` below) reads as actual steps rather than a blur.
- * Exported so the character's step cadence is derived from the same nominal
- * speed the state machine uses, instead of a second, independent guess.
- */
-export const WALK_UNITS_PER_MS = 0.3
-const MIN_LEG_MS = 260
-const MAX_LEG_MS = 1500
-
-function legDuration(dx: number, dy: number): number {
-  const dist = Math.hypot(dx, dy)
-  if (dist < 1) return 0
-  return Math.round(Math.min(MAX_LEG_MS, Math.max(MIN_LEG_MS, dist / WALK_UNITS_PER_MS)))
-}
 
 function loadSettings(): Settings {
   try {
@@ -251,92 +226,179 @@ function schedule(key: string, ms: number, fn: () => void) {
   )
 }
 
+/** Turning the chair back round and getting up. See useSwivel in TownStage. */
+const RISE_MS = 960
+
+/** How long an agent stays in its chair after its own piece is done. */
+const LINGER_MS = 1600
+
+/** Walks under way or booked, so that nobody plans one through somebody else. */
+const traffic = new Map<AgentId, Walk>()
+
+interface Trip {
+  to: Point
+  state: 'walking' | 'returning'
+  arrived: () => void
+}
+
+/** Agents ready to go, collected for a moment so a group sets off in order. */
+const ready = new Map<AgentId, Trip>()
+const GATHER_MS = 40
+
+/** Off the floor plan: whatever walk this agent was on or waiting for. */
+function dropWalk(id: AgentId) {
+  clearTimer(`${id}:walk`)
+  traffic.delete(id)
+  ready.delete(id)
+}
+
+/** Agents whose piece is done but who have not left their desk yet. */
+const finished = new Set<AgentId>()
+
 export const useSession = create<SessionState>((set, get) => {
   const patchAgent = (id: AgentId, patch: Partial<AgentRuntime>) =>
     set((s) => ({ agents: { ...s.agents, [id]: { ...s.agents[id], ...patch } } }))
+
+  /** Where an agent is standing right now, part way through a walk or not. */
+  const whereIs = (id: AgentId) => {
+    const { x, y, walk } = get().agents[id]
+    return walk ? positionOn(walk, performance.now() - walk.startedAt) : { x, y }
+  }
+
+  /** One voice at a time in any one spot, so speech bubbles never pile up. */
+  const talkingNear = (id: AgentId, at: Point) => AGENTS.some((a) => {
+    if (a.id === id || !get().agents[a.id].says) return false
+    const there = whereIs(a.id)
+    return Math.abs(there.x - at.x) < 130 && Math.abs(there.y - at.y) < 60
+  })
+
+  /** Walk there along the floor (see lib/walk.ts), then do whatever comes next. */
+  const walkTo = (id: AgentId, to: Point, state: Trip['state'], arrived: () => void) => {
+    ready.set(id, { to, state, arrived })
+    schedule('queue', GATHER_MS, setOff)
+  }
+
+  /**
+   * Everyone who is ready goes, nearest first, one behind another. Whoever has
+   * to wait for a gap waits where it is: at its desk, or on its own spot.
+   */
+  const setOff = () => {
+    const now = performance.now()
+    const group = [...ready].map(([id, trip]) => {
+      const from = whereIs(id)
+      return { id, trip, from, distance: planWalk(from, trip.to, false)?.length ?? 0 }
+    }).sort((a, b) => a.distance - b.distance)
+    const standing = AGENTS
+      .filter((a) => a.id !== 'paradox' && !ready.has(a.id) && !traffic.has(a.id))
+      .map((a) => whereIs(a.id))
+    ready.clear()
+
+    for (const { id, trip, from } of group) {
+      const { to, state, arrived } = trip
+      const walk = planWalk(from, to, state === 'walking', { walks: [...traffic.values()], standing }, now)
+      if (!walk) {
+        arrived()
+        continue
+      }
+      traffic.set(id, walk)
+      const go = () => {
+        // A background tab can wake far too late for its place in the queue.
+        if (performance.now() - walk.startedAt > 400) {
+          traffic.delete(id)
+          walkTo(id, to, state, arrived)
+          return
+        }
+        patchAgent(id, { state, x: to.x, y: to.y, walk, atStation: false })
+        schedule(`${id}:walk`, walk.startedAt + walk.ms - performance.now(), () => {
+          traffic.delete(id)
+          arrived()
+        })
+      }
+      if (walk.startedAt > now) schedule(`${id}:walk`, walk.startedAt - now, go)
+      else go()
+    }
+  }
 
   /**
    * Send an agent to its station. The animation is cosmetic; the trigger is
    * not — this only ever runs because the backend reported a real tool call.
    */
   const activateAgent = (id: AgentId, activity: string) => {
-    const def = AGENT_BY_ID[id]
-    // A hand-placed desk from the Map is a real destination, not a cosmetic
-    // one — the walk actually ends there, same as it would at the original.
-    const station = agentStation(get().townOverrides, id)
     const current = get().agents[id]
+    finished.delete(id)
+    clearTimer(`${id}:leave`)
 
-    if (current.state === 'working' && current.atStation) {
-      patchAgent(id, { activity, lastActiveAt: Date.now(), runs: current.runs + 1 })
+    // Already in its chair: carry straight on with the next piece.
+    if (current.atStation) {
+      dropWalk(id)
+      patchAgent(id, {
+        state: 'working', activity, says: null, lastActiveAt: Date.now(), runs: current.runs + 1,
+      })
       return
     }
 
+    const heading = current.state === 'waking' || current.state === 'walking'
+    const here = whereIs(id)
+    if (!heading) dropWalk(id)
     patchAgent(id, {
-      state: 'waking',
+      // Called while on its way home: it stops where it is and turns round.
+      ...(heading ? {} : {
+        ...here,
+        walk: null,
+        state: 'waking' as AgentState,
+        says: talkingNear(id, here) ? null : WAKE_LINES[Math.floor(Math.random() * WAKE_LINES.length)],
+      }),
       activity,
-      says: WAKE_LINES[Math.floor(Math.random() * WAKE_LINES.length)],
       lastActiveAt: Date.now(),
       runs: current.runs + 1,
     })
+    if (heading) return
 
-    schedule(`${id}:leg1`, WAKE_MS, () => {
-      const home = def.home
-      const toCorridorMs = legDuration(0, home.y - CORRIDOR_Y)
-      patchAgent(id, {
-        state: 'walking',
-        x: home.x,
-        y: CORRIDOR_Y,
-        atStation: false,
-        moveMs: toCorridorMs,
-      })
-      schedule(`${id}:leg2`, toCorridorMs, () => {
-        const alongMs = legDuration(station.x - home.x, 0)
-        patchAgent(id, { x: station.x, y: CORRIDOR_Y, moveMs: alongMs })
-        schedule(`${id}:leg3`, alongMs, () => {
-          const toStationMs = legDuration(0, CORRIDOR_Y - station.y)
-          patchAgent(id, { x: station.x, y: station.y, moveMs: toStationMs })
-          schedule(`${id}:work`, toStationMs, () => {
-            patchAgent(id, { state: 'working', atStation: true, says: null })
-          })
-        })
+    schedule(`${id}:walk`, WAKE_MS, () => {
+      // A hand-placed desk from the Map is a real destination, not a cosmetic
+      // one — the walk actually ends there, same as it would at the original.
+      walkTo(id, agentStation(get().townOverrides, id), 'walking', () => {
+        patchAgent(id, { state: 'working', atStation: true, says: null, walk: null })
+        if (finished.has(id)) leaveSoon(id)
       })
     })
   }
 
   const standDown = (id: AgentId, state: AgentState = 'completed') => {
-    const def = AGENT_BY_ID[id]
     if (get().agents[id].state === 'standby') return
-    clearTimer(`${id}:leg1`)
-    clearTimer(`${id}:leg2`)
-    clearTimer(`${id}:leg3`)
-    clearTimer(`${id}:work`)
-    patchAgent(id, { state, says: null })
-    schedule(`${id}:home`, 900, () => {
-      const station = agentStation(get().townOverrides, id)
-      const toCorridorMs = legDuration(0, CORRIDOR_Y - station.y)
-      patchAgent(id, {
-        state: 'returning',
-        x: station.x,
-        y: CORRIDOR_Y,
-        atStation: false,
-        moveMs: toCorridorMs,
-      })
-      schedule(`${id}:rleg1`, toCorridorMs, () => {
-        const alongMs = legDuration(def.home.x - station.x, 0)
-        patchAgent(id, { x: def.home.x, y: CORRIDOR_Y, moveMs: alongMs })
-        schedule(`${id}:rleg2`, alongMs, () => {
-          const toHomeMs = legDuration(0, CORRIDOR_Y - def.home.y)
-          patchAgent(id, { x: def.home.x, y: def.home.y, moveMs: toHomeMs })
-          schedule(`${id}:idle`, toHomeMs, () => {
-            patchAgent(id, { state: 'standby', activity: null, atStation: id === 'paradox' })
-          })
-        })
+    finished.delete(id)
+    clearTimer(`${id}:leave`)
+    const here = whereIs(id)
+    dropWalk(id)
+    // Long enough to turn the chair back round and stand up, if it is sitting.
+    const pause = get().agents[id].atStation ? RISE_MS : 700
+    patchAgent(id, { ...here, walk: null, state, says: null })
+    schedule(`${id}:walk`, pause, () => {
+      walkTo(id, AGENT_BY_ID[id].home, 'returning', () => {
+        patchAgent(id, { state: 'standby', activity: null, walk: null, atStation: id === 'paradox' })
       })
     })
   }
 
-  const releaseAll = (state: AgentState = 'completed') => {
-    for (const agent of AGENTS) standDown(agent.id, state)
+  const leaveSoon = (id: AgentId) => schedule(`${id}:leave`, LINGER_MS, () => standDown(id))
+
+  /**
+   * An agent's own piece of the task is done, so it goes home and the desk goes
+   * dark, instead of sitting there looking busy while somebody else works. A
+   * step can finish faster than the walk to it; then it leaves after arriving.
+   */
+  const finishJob = (id: AgentId) => {
+    if (id === 'paradox') return
+    finished.add(id)
+    if (get().agents[id].atStation) leaveSoon(id)
+  }
+
+  /** `settle` lets anyone already finishing up do so instead of turning back. */
+  const releaseAll = (state: AgentState = 'completed', settle = false) => {
+    for (const agent of AGENTS) {
+      if (settle && finished.has(agent.id)) continue
+      standDown(agent.id, state)
+    }
   }
 
   const pushActivity = (agentId: AgentId, text: string, tone: ActivityEntry['tone'] = 'info') =>
@@ -553,6 +615,9 @@ export const useSession = create<SessionState>((set, get) => {
       }
       timers.forEach((t) => clearTimeout(t))
       timers.clear()
+      traffic.clear()
+      ready.clear()
+      finished.clear()
 
       if (on) {
         stopPingLoop()
@@ -736,7 +801,8 @@ export const useSession = create<SessionState>((set, get) => {
             pushActivity('paradox', patch.summary ?? `Task ${patch.status}`, tone)
             pushLog(patch.status === 'succeeded' ? 'ok' : 'error', 'paradox',
               `task ${patch.status}${patch.summary ? ` — ${patch.summary}` : ''}`)
-            releaseAll(patch.status === 'succeeded' ? 'completed' : 'error')
+            const ok = patch.status === 'succeeded'
+            releaseAll(ok ? 'completed' : 'error', ok)
           }
           break
         }
@@ -764,6 +830,7 @@ export const useSession = create<SessionState>((set, get) => {
             pushLog('info', step.tool ?? 'paradox', step.label)
           } else if (step.status === 'done') {
             patchAgent(owner, { activity: step.label })
+            finishJob(owner)
             pushActivity(owner, step.label, 'good')
             pushLog('ok', step.tool ?? 'paradox',
               step.evidence ? `${step.label} — ${step.evidence}` : step.label)
@@ -778,6 +845,13 @@ export const useSession = create<SessionState>((set, get) => {
 
         case 'confirm.request':
           set({ confirmation: event.request })
+          {
+            // Whoever needs the answer waits for it at their own desk.
+            const owner = agentForTool(event.request.tool)
+            finished.delete(owner)
+            clearTimer(`${owner}:leave`)
+            if (get().agents[owner].atStation) patchAgent(owner, { state: 'waiting' })
+          }
           pushActivity('paradox', `Needs your approval: ${event.request.title}`, 'warn')
           pushLog('warn', 'permissions', `awaiting approval — ${event.request.title}`)
           break

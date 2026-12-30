@@ -278,10 +278,10 @@
 
 /* ---- the app shell: three columns, each scrolling on its own.
    Conditional on height as well as width, because the shell only makes
-   sense when the whole instrument panel genuinely fits the viewport once —
-   on a 1366x650 laptop it does not, and locking the page there would bury
-   half of every column below a fold nothing can scroll to. ------------ */
-@media (min-width: 1100px) and (min-height: 700px) {
+   sense when the whole instrument panel genuinely fits the viewport once.
+   560px is a small laptop with a browser's own bars on top; the scale
+   carries the same arrangement down to there. --------------------------- */
+@media (min-width: 1100px) and (min-height: 560px) {
   .shell {
     height: 100dvh;
     overflow: hidden;
@@ -319,14 +319,42 @@
        left    Today's Headlines: the feed shows every story it has rather
                than four, and scrolls within itself if even that runs out
                (see .panel--feed).
-       centre  Agent Town: draws a deeper floor (see useFloorH).
+       centre  Agent Town draws a deeper floor, up to one full room (see
+               useFloorH); past that the network takes over.
        right   the console, sharing with the media player when one plays.
 
      The other panels keep their content height, so the extra space goes
      to content rather than to padding inside a stretched card. */
   .wcol--left > .panel--feed {
     flex: 1 1 0;
-    min-height: calc(190px * var(--ui-scale));
+    /* Its head and two stories: small enough that a 1080p window shows the
+       whole column without scrolling. */
+    min-height: max(92px, 112px * var(--ui-scale));
+  }
+
+  /* A laptop screen with browser bars above it: the readings go on one row,
+     which is what lets the column still end with the window. */
+  @media (max-height: 699px) {
+    .wcol--left .mgrid {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 4px;
+    }
+
+    .wcol--left .mcard {
+      padding: 5px 6px;
+    }
+
+    .wcol--left .mspark,
+    .wcol--left .spark {
+      display: none;
+    }
+  }
+
+  /* From 1080p up there is room for a third. */
+  @media (min-width: 1700px) {
+    .wcol--left > .panel--feed {
+      min-height: calc(143px * var(--ui-scale));
+    }
   }
 
   .panel--feed > .panel__body {
@@ -346,40 +374,36 @@
      off on a short window. */
   .wcol--center[data-split='true'] {
     display: grid;
-    grid-template-rows: minmax(min-content, auto) minmax(0, 1fr);
+    /* The town grows to a full room and stops; the network has the rest. On
+       a 4K panel the old rows gave all of it to the town, which drew an
+       office twice as long as it is furnished. */
+    grid-template-rows: minmax(min-content, 1fr) minmax(0, auto);
   }
 }
 
-/* ---- 32:9 super-ultrawide (5120x1440, 3840x1080): the right column is
-   ~1500px wide but no taller than a laptop's, so stacking the media player
-   under the console left a wide, shallow player with its artwork adrift in
-   the middle. Side by side, both run the full height. ------------------ */
-@media (min-width: 1100px) and (min-height: 700px) and (min-aspect-ratio: 3 / 1) {
-  /* The centre takes less of a 32:9 screen than of a 16:9 one. Agent Town
-     is the widest thing in it, and it cannot usefully be wider than its
-     artwork's ratio allows at this height — at 49% of 5120 the room left
-     ~670px of letterbox beside itself. That width is worth more to the side
-     columns, where the console and player sit side by side and the left
-     rail's map and feed widen. */
+/* ---- 32:9 (5120x1440, 3840x1080): the same arrangement, with the widths
+   shared differently. Agent Town cannot usefully be wider than its artwork's
+   ratio allows at this height, so at 49% of 5120 the room sat between two
+   dark bands; the side columns get that width instead. ----------------- */
+@media (min-width: 1100px) and (min-height: 560px) and (min-aspect-ratio: 3 / 1) {
   .workspace {
     grid-template-columns:
-      minmax(calc(310px * var(--ui-scale)), 27fr)
-      minmax(0, 37fr)
-      minmax(calc(290px * var(--ui-scale)), 36fr);
+      minmax(calc(310px * var(--ui-scale)), 28fr)
+      minmax(0, 32fr)
+      minmax(calc(290px * var(--ui-scale)), 40fr);
   }
+}
 
-  .wcol--right {
-    flex-direction: row;
-  }
-
-  /* Doubled class: dashboard.css loads after this file and sets the
-     stacked 6:4 ratio at the same specificity. */
-  .wcol.wcol--right > .dock {
-    flex: 2 1 0;
-  }
-
-  .wcol.wcol--right > .media {
-    flex: 1 1 0;
+/* ---- a monitor stood on end: three columns would each be a narrow strip
+   two thousand pixels tall. The centre takes the full width, with the side
+   columns next to each other below it. --------------------------------- */
+@media (min-width: 1100px) and (min-height: 560px) and (max-aspect-ratio: 1 / 1) {
+  .workspace {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-areas:
+      'center center'
+      'left right';
   }
 }
 
@@ -648,7 +672,7 @@
 /* Matches the workspace's own app-shell condition. Inside it these pages
    are panes that scroll within a fixed shell; outside it they are just
    sections of a scrolling document and must not claim a viewport height. */
-@media (min-width: 1100px) and (min-height: 700px) {
+@media (min-width: 1100px) and (min-height: 560px) {
   .view {
     height: 100%;
     overflow-y: auto;

@@ -76,7 +76,7 @@ export function AgentTown() {
         {/* Both restate the "N/7 agents active" count above from another
             angle, so they are the ones town.css drops on a narrow panel. */}
         <span className="tstat tstat--secondary">
-          {roster.length - busy.length}/{roster.length} seated
+          {roster.length - busy.length}/{roster.length} resting
         </span>
         <span className="tstat tstat--secondary">
           {busy.filter((a) => WORKING.has(agents[a.id].state)).length}/{roster.length} busy

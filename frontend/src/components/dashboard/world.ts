@@ -1,20 +1,10 @@
 /**
- * The world map behind GLOBAL ACTIVITY.
+ * The dotted world map behind the boot screen.
  *
  * Continents are approximated with simplified coastline polygons (plus a
- * handful of small islands as ellipses) and rasterised onto a grid, which
- * reads as a real world map at this size without shipping a full geographic
- * dataset.
- *
- * The coloured nodes and arcs on top are tied to agents: while an agent is
- * busy, one of its cities and one of its routes lights up and a pulse travels
- * the route, rotating to another of its cities every couple of seconds —
- * meant to read like individual live requests rather than a permanent glow
- * over every city that agent could ever touch. Positions are arbitrary — no
- * city is being claimed — but the lighting is tied to real state.
+ * handful of small islands as ellipses) and rasterised onto a grid. The
+ * dashboard's own map, with real coastlines, is in worldmap.ts.
  */
-
-import type { AgentId } from '@/types/agents'
 
 interface Ellipse {
   kind: 'ellipse'
@@ -158,107 +148,4 @@ export function worldDots(step = 1.2): [number, number][] {
   }
   cache = dots
   return dots
-}
-
-/* ------------------------------------------------------------ activity -- */
-
-export type MapTone = 'teal' | 'green' | 'orange' | 'red' | 'yellow'
-
-export interface MapNode {
-  x: number
-  y: number
-  tone: MapTone
-  /** Whose activity lights this node. */
-  agent: AgentId
-  /** Big nodes read as hubs, small ones as chatter. */
-  size: number
-}
-
-export const TONE_VAR: Record<MapTone, string> = {
-  teal: 'var(--m-teal)',
-  green: 'var(--m-green)',
-  orange: 'var(--m-orange)',
-  red: 'var(--m-red)',
-  yellow: 'var(--m-yellow)',
-}
-
-export const NODES: MapNode[] = [
-  // Americas
-  { x: 17, y: 13, tone: 'red', agent: 'zeno', size: 1.5 },
-  { x: 25, y: 17, tone: 'orange', agent: 'zeno', size: 1.9 },
-  { x: 13, y: 21, tone: 'yellow', agent: 'kai', size: 1.3 },
-  { x: 26, y: 22, tone: 'teal', agent: 'orion', size: 1.5 },
-  { x: 30, y: 27, tone: 'orange', agent: 'axel', size: 1.2 },
-  { x: 36, y: 33, tone: 'teal', agent: 'orion', size: 1.4 },
-  { x: 40, y: 41, tone: 'red', agent: 'nova', size: 1.6 },
-  { x: 37, y: 46, tone: 'orange', agent: 'zeno', size: 1.2 },
-  // Europe / Africa
-  { x: 41, y: 9, tone: 'teal', agent: 'orion', size: 1.2 },
-  { x: 57, y: 12, tone: 'green', agent: 'luna', size: 1.8 },
-  { x: 63, y: 16, tone: 'teal', agent: 'orion', size: 1.4 },
-  { x: 55, y: 17, tone: 'yellow', agent: 'kai', size: 1.2 },
-  { x: 60, y: 25, tone: 'orange', agent: 'zeno', size: 1.6 },
-  { x: 66, y: 32, tone: 'red', agent: 'nova', size: 1.4 },
-  { x: 62, y: 40, tone: 'teal', agent: 'aria', size: 1.5 },
-  // Asia / Oceania
-  { x: 74, y: 11, tone: 'teal', agent: 'orion', size: 1.3 },
-  { x: 88, y: 15, tone: 'orange', agent: 'axel', size: 1.7 },
-  { x: 96, y: 20, tone: 'red', agent: 'nova', size: 1.4 },
-  { x: 84, y: 23, tone: 'yellow', agent: 'kai', size: 1.2 },
-  { x: 88, y: 28, tone: 'green', agent: 'luna', size: 1.6 },
-  { x: 96, y: 33, tone: 'teal', agent: 'orion', size: 1.3 },
-  { x: 102, y: 44, tone: 'orange', agent: 'zeno', size: 1.5 },
-  { x: 110, y: 49, tone: 'teal', agent: 'aria', size: 1.2 },
-]
-
-export interface MapArc {
-  from: number
-  to: number
-  tone: MapTone
-  agent: AgentId
-  /** How far the arc bows away from the straight line. */
-  bow: number
-}
-
-export const ARCS: MapArc[] = [
-  { from: 0, to: 9, tone: 'orange', agent: 'zeno', bow: 0.3 },
-  { from: 1, to: 7, tone: 'orange', agent: 'zeno', bow: 0.26 },
-  { from: 5, to: 12, tone: 'yellow', agent: 'kai', bow: 0.22 },
-  { from: 12, to: 16, tone: 'teal', agent: 'orion', bow: 0.3 },
-  { from: 14, to: 21, tone: 'teal', agent: 'aria', bow: 0.24 },
-  { from: 9, to: 19, tone: 'green', agent: 'luna', bow: 0.28 },
-  { from: 15, to: 8, tone: 'teal', agent: 'orion', bow: 0.34 },
-  { from: 3, to: 6, tone: 'red', agent: 'nova', bow: 0.2 },
-]
-
-/** Quadratic arc bowing "upward" (toward the top of the map). */
-export function arcPath(a: MapNode, b: MapNode, bow: number): string {
-  const mx = (a.x + b.x) / 2
-  const my = (a.y + b.y) / 2
-  const dx = b.x - a.x
-  const dy = b.y - a.y
-  const distance = Math.hypot(dx, dy)
-  // perpendicular offset, biased upward so arcs read like flight paths
-  const nx = -dy / (distance || 1)
-  const ny = dx / (distance || 1)
-  const lift = distance * bow * (ny > 0 ? -1 : 1)
-  return `M ${a.x} ${a.y} Q ${mx + nx * lift} ${my + ny * lift} ${b.x} ${b.y}`
-}
-
-function groupIndicesByAgent<T extends { agent: AgentId }>(items: T[]): Partial<Record<AgentId, number[]>> {
-  const groups: Partial<Record<AgentId, number[]>> = {}
-  items.forEach((item, i) => {
-    ;(groups[item.agent] ??= []).push(i)
-  })
-  return groups
-}
-
-/** Which NODES/ARCS indices belong to each agent, so only one of them lights at a time. */
-export const NODE_INDICES_BY_AGENT = groupIndicesByAgent(NODES)
-export const ARC_INDICES_BY_AGENT = groupIndicesByAgent(ARCS)
-
-/** Picks a stable-but-rotating index from a list, changing every `periodMs`. */
-export function rotatingIndex(indices: number[] | undefined, periodMs: number, now: number): number | null {
-  if (!indices || indices.length === 0) return null
-  return indices[Math.floor(now / periodMs) % indices.length]
 }

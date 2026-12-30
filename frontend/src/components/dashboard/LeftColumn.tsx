@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  Activity,
   ArrowDown,
   ArrowRight,
   ArrowUp,
@@ -14,7 +13,6 @@ import { useSession } from '@/store/session'
 import { useFps } from '@/hooks/useFps'
 import { AGENTS } from '@/types/agents'
 import { statusLabel } from './panels'
-import { ARC_INDICES_BY_AGENT, ARCS, NODE_INDICES_BY_AGENT, NODES, TONE_VAR, arcPath, rotatingIndex, worldDots } from './world'
 import './dashboard.css'
 
 /* ------------------------------------------------------- system overview -- */
@@ -325,133 +323,6 @@ export function CurrentTaskCard() {
   )
 }
 
-/* --------------------------------------------------------- global activity -- */
-
-const DOTS = worldDots()
-
-/** How long one city/route stays "live" before activity rotates to another. */
-const ROTATE_MS = 1700
-
-export function GlobalActivity() {
-  const agents = useSession((s) => s.agents)
-  const tasks = useSession((s) => s.tasks)
-  const console_ = useSession((s) => s.console)
-  const setView = useSession((s) => s.setView)
-  useTick(ROTATE_MS)
-
-  const active = AGENTS.filter((a) => agents[a.id].state !== 'standby').length
-  const running = tasks.filter((t) => !t.endedAt).length
-  const errors = console_.filter((l) => l.level === 'error').length
-  const requests = Object.values(agents).reduce((sum, a) => sum + a.runs, 0)
-
-  // Only one of a busy agent's cities — and one of its routes — is "in
-  // flight" at a time, rotating every ROTATE_MS. A live map showing every
-  // possible endpoint lit at once for the whole life of a task reads as
-  // decoration; a single pulse that moves reads as an actual request.
-  const now = Date.now()
-  const liveNode = (agentId: (typeof AGENTS)[number]['id']) =>
-    rotatingIndex(NODE_INDICES_BY_AGENT[agentId], ROTATE_MS, now)
-  const liveArc = (agentId: (typeof AGENTS)[number]['id']) =>
-    rotatingIndex(ARC_INDICES_BY_AGENT[agentId], ROTATE_MS, now)
-
-  return (
-    <section className="panel">
-      <header className="panel__head">
-        <Activity size={14} />
-        <span className="section-title">GLOBAL ACTIVITY</span>
-        <button type="button" className="panel__action" onClick={() => setView('command')}>
-          <span className="live-dot" /> Live <ArrowRight size={11} />
-        </button>
-      </header>
-
-      <div
-        className="panel__body"
-        title="Node positions are illustrative; a node lights when its agent is actually working."
-      >
-        <div className="map">
-          {/* Cropped to the inhabited band, as the reference frames it. */}
-          <svg viewBox="0 3 120 52" className="map__svg">
-            <defs>
-              <filter id="mapGlow" x="-200%" y="-200%" width="500%" height="500%">
-                <feGaussianBlur stdDeviation="1.1" result="blur" />
-                <feMerge>
-                  <feMergeNode in="blur" />
-                  <feMergeNode in="SourceGraphic" />
-                </feMerge>
-              </filter>
-            </defs>
-
-            {DOTS.map(([x, y], i) => (
-              <circle key={i} cx={x} cy={y} r="0.5" className="map__dot" />
-            ))}
-
-            {ARCS.map((arc, i) => {
-              const busy = agents[arc.agent].state !== 'standby'
-              const on = busy && liveArc(arc.agent) === i
-              const d = arcPath(NODES[arc.from], NODES[arc.to], arc.bow)
-              const tone = TONE_VAR[arc.tone]
-              return (
-                <g key={i}>
-                  <path d={d} className="map__arc" data-on={on} stroke={tone} />
-                  {on ? (
-                    <circle r="0.9" fill={tone} className="map__pulse" filter="url(#mapGlow)">
-                      <animateMotion dur="1.6s" repeatCount="indefinite" path={d} />
-                    </circle>
-                  ) : null}
-                </g>
-              )
-            })}
-
-            {NODES.map((node, i) => {
-              const busy = agents[node.agent].state !== 'standby'
-              const on = busy && liveNode(node.agent) === i
-              const tone = TONE_VAR[node.tone]
-              return (
-                <g key={i} className="map__node" data-on={on}>
-                  {node.size >= 1.5 ? (
-                    <line
-                      className="map__beam"
-                      x1={node.x}
-                      y1={node.y}
-                      x2={node.x}
-                      y2={node.y - node.size * 5.5}
-                      stroke={tone}
-                      strokeWidth={node.size * 0.7}
-                      filter="url(#mapGlow)"
-                    />
-                  ) : null}
-                  <circle cx={node.x} cy={node.y} r={node.size * 2.1} fill={tone}
-                          className="map__halo" />
-                  <circle cx={node.x} cy={node.y} r={node.size} fill={tone}
-                          filter="url(#mapGlow)" />
-                </g>
-              )
-            })}
-          </svg>
-        </div>
-
-        <div className="stats4">
-          <Stat value={requests} label="Requests" />
-          <Stat value={active} label="Active Agents" tone="var(--accent)" />
-          <Stat value={running} label="Running" tone="var(--warn)" />
-          <Stat value={errors} label="Errors" tone={errors ? 'var(--danger)' : undefined} />
-        </div>
-      </div>
-    </section>
-  )
-}
-
-function Stat({ value, label, tone }: { value: number; label: string; tone?: string }) {
-  return (
-    <div className="stat">
-      <div className="stat__value" style={tone ? { color: tone } : undefined}>
-        {value}
-      </div>
-      <div className="stat__label">{label}</div>
-    </div>
-  )
-}
-
 /* -------------------------------------------------------------- headlines -- */
 
 function ago(ts: number | null): string {
@@ -469,7 +340,7 @@ const SOURCE_TONE = ['var(--warn)', 'var(--danger)', 'var(--accent)', 'var(--a-l
  * listener, not a resize listener: it fires once when the condition flips,
  * not on every pixel of a drag.
  */
-const APP_SHELL = '(min-width: 1100px) and (min-height: 700px)'
+const APP_SHELL = '(min-width: 1100px) and (min-height: 560px)'
 
 function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(() => window.matchMedia(query).matches)

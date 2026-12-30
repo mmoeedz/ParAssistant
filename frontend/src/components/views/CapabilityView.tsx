@@ -199,7 +199,6 @@ export const MEDIA: CapabilityConfig = {
   blurb:
     'Playback and volume, plus speech in and out. Hold the talk key (or say the wake word) and Paradox transcribes what you said with Google Speech-to-Text; replies are spoken back with Google Text-to-Speech.',
   examples: ['Play some music', 'Turn the volume up', 'Open Spotify', 'Read that back to me'],
-  extraTools: ['volume', 'media'],
   notes: [
     'Speech recognition and spoken replies both go through Google Cloud — audio and reply text leave this machine to be processed there.',
     'Windows and Microsoft Edge voices are available as fallbacks if Google is not configured.',

@@ -1,12 +1,7 @@
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type CSSProperties,
-  type RefObject,
-} from 'react'
-import {
+  Brain,
+  Check,
   Eye,
   FolderOpen,
   Globe,
@@ -16,15 +11,24 @@ import {
   Monitor,
   Network,
   Plus,
-  Brain,
 } from 'lucide-react'
 import { useSession } from '@/store/session'
-import { AGENTS, type AgentDef, type AgentState } from '@/types/agents'
+import { AGENTS, type AgentDef, type AgentRuntime, type AgentState } from '@/types/agents'
 import type { Task } from '@/types/protocol'
 import { CoreOrb, type CorePhase } from './CoreOrb'
+import { orbitLayout, wire, type Orbit, type Seat } from './orbit'
 import './dashboard.css'
 
-const ICONS: Record<string, LucideIcon> = {
+/**
+ * AGENT NETWORK: the Core is a planet and the seven agents rest on a ring
+ * around it. One that is given work leaves the ring, comes in close and
+ * connects; when its part is done it goes back to its own place. Where an
+ * agent is, and what it says, is read straight from the store, so nothing
+ * here moves unless the backend reported that agent as doing something.
+ */
+const TEAM = AGENTS.filter((a): a is AgentDef & { id: Seat } => a.id !== 'paradox')
+
+const ICONS: Record<Seat, LucideIcon> = {
   orion: Globe,
   zeno: Monitor,
   luna: MessageSquare,
@@ -34,192 +38,75 @@ const ICONS: Record<string, LucideIcon> = {
   kai: Brain,
 }
 
+/** Kai's full title is twice the length of anybody else's; the tooltip still has it. */
+const SHORT: Partial<Record<Seat, string>> = { kai: 'Memory' }
+
 const LIVE: AgentState[] = ['waking', 'walking', 'working', 'thinking', 'handoff']
 
-function statusText(state: AgentState): string {
-  if (state === 'standby' || state === 'returning' || state === 'completed') return 'Idle'
-  if (state === 'working' || state === 'walking' || state === 'waking') return 'Working'
-  if (state === 'thinking') return 'Thinking'
-  if (state === 'waiting') return 'Waiting'
+/** rest: on the ring. work: moving a job along. ask: waiting for the user. bad: it went wrong. */
+type Mood = 'rest' | 'work' | 'ask' | 'bad'
+
+function moodOf(state: AgentState): Mood {
+  if (LIVE.includes(state)) return 'work'
+  if (state === 'waiting') return 'ask'
+  if (state === 'error' || state === 'blocked') return 'bad'
+  return 'rest'
+}
+
+function wordsFor({ state, activity }: AgentRuntime): string {
+  if (state === 'completed') return 'Done'
+  if (state === 'waiting') return 'Needs your OK'
   if (state === 'blocked') return 'Blocked'
-  return 'Error'
-}
-
-interface Wires {
-  w: number
-  h: number
-  ys: number[]
+  if (state === 'error') return 'Failed'
+  return LIVE.includes(state) ? (activity ?? 'Working') : 'Idle'
 }
 
 /**
- * The two rails, and who sits on each.
- *
- * Six of the seven agents, three a side, with the Core between them — the
- * arrangement the network is drawn as. The split is declared here rather than
- * derived from the roster order so that adding an agent is a deliberate
- * decision about which side it belongs on, not a silent reflow of both rails.
- */
-const LEFT_IDS = ['orion', 'zeno', 'luna'] as const
-const RIGHT_IDS = ['axel', 'aria', 'nova'] as const
-
-function railOf(ids: readonly string[]): AgentDef[] {
-  return ids.map((id) => AGENTS.find((a) => a.id === id)).filter((a): a is AgentDef => Boolean(a))
-}
-
-/**
- * The four words under the core title are not decoration — each maps to a
- * real signal already in the store (see PHASES below and how `learnAt` is
- * set). "Learn" specifically: the backend records every task to memory in
- * its `finally` block regardless of outcome, so lighting it up right after a
- * task succeeds is describing something that is actually happening then, not
- * an invented fourth beat.
+ * The four words over the planet are not decoration — each maps to a real
+ * signal already in the store (see `phase` below and how `learning` is set).
+ * "Learn" specifically: the backend records every task to memory in its
+ * `finally` block regardless of outcome, so lighting it up right after a task
+ * succeeds describes something that is actually happening then.
  */
 const PHASE_WORDS = ['THINK', 'COORDINATE', 'EXECUTE', 'LEARN'] as const
 
 const LIVE_TASK: Task['status'][] = ['planning', 'running', 'awaiting_confirmation']
 
-/**
- * Measure one rail's cables.
- *
- * The connectors are measured rather than assumed. Card height moves with the
- * font, with the panel's own height and with which layout the container query
- * picked, so coordinates written by hand drift out of line with the dots they
- * are supposed to leave from. Observing the cards, the SVG and each individual
- * card means a relayout of any kind — a window resize, the rail switching from
- * three rows to a stacked grid, a font finishing loading — recomputes the
- * geometry from what is actually on screen.
- */
-function useWires(
-  cardsRef: RefObject<HTMLDivElement | null>,
-  svgRef: RefObject<SVGSVGElement | null>,
-  count: number,
-): Wires {
-  const [wires, setWires] = useState<Wires>({ w: 92, h: 260, ys: [] })
+/** Below this many of the panel's own text sizes, the ring stands up and the words go above and below. */
+const NARROW = 40
+
+/** Measures the panel, and says when a change was only its size, so nobody "flies" because a window was dragged. */
+function useOrbit() {
+  const boxRef = useRef<HTMLDivElement>(null)
+  const headRef = useRef<HTMLDivElement>(null)
+  const [room, setRoom] = useState<{ w: number; h: number; orbit: Orbit } | null>(null)
+  const [still, setStill] = useState(true)
 
   useLayoutEffect(() => {
-    const cards = cardsRef.current
-    const svg = svgRef.current
-    if (!cards || !svg) return
-
+    const box = boxRef.current
+    const head = headRef.current
+    if (!box || !head) return
+    let timer = 0
     const measure = () => {
-      const base = svg.getBoundingClientRect()
-      // Zero height means the cables are display:none in the current layout
-      // (see the container queries in dashboard.css) — nothing to measure,
-      // and the last good geometry is kept rather than zeroed.
-      if (!base.height || !base.width) return
-      // Divide out any transform on an ancestor, so the viewBox stays in the
-      // element's own CSS pixels whatever the panel is scaled by.
-      const scale = svg.clientWidth ? base.width / svg.clientWidth : 1
-      const w = Math.round(base.width / scale)
-      const h = Math.round(base.height / scale)
-      const ys = Array.from(cards.children, (el) => {
-        const r = el.getBoundingClientRect()
-        return Math.round((r.top + r.height / 2 - base.top) / scale)
-      })
-      setWires((prev) =>
-        prev.w === w && prev.h === h && sameYs(prev.ys, ys) ? prev : { w, h, ys },
-      )
+      const [w, h] = [box.clientWidth, box.clientHeight]
+      if (!w || !h) return
+      const text = parseFloat(getComputedStyle(box).fontSize)
+      setStill(true)
+      setRoom({ w, h, orbit: orbitLayout(w, h, text, head.offsetTop + head.offsetHeight + text * 0.4, w < text * NARROW) })
+      clearTimeout(timer)
+      timer = window.setTimeout(() => setStill(false), 120)
     }
-
     measure()
     const observer = new ResizeObserver(measure)
-    observer.observe(cards)
-    observer.observe(svg)
-    for (const card of cards.children) observer.observe(card)
-    return () => observer.disconnect()
-  }, [cardsRef, svgRef, count])
+    observer.observe(box)
+    observer.observe(head)
+    return () => {
+      observer.disconnect()
+      clearTimeout(timer)
+    }
+  }, [])
 
-  return wires
-}
-
-/**
- * One side of the network: a rail of agent cards and the cables joining them
- * to the Core. Renders both as siblings so they land in their own grid
- * columns of .net__body, in the order that side needs them.
- */
-function Rail({
-  side,
-  defs,
-  agents,
-}: {
-  side: 'left' | 'right'
-  defs: AgentDef[]
-  agents: Record<string, { state: AgentState }>
-}) {
-  const cardsRef = useRef<HTMLDivElement>(null)
-  const svgRef = useRef<SVGSVGElement>(null)
-  const wires = useWires(cardsRef, svgRef, defs.length)
-
-  const cards = (
-    <div className={`net__cards net__cards--${side}`} ref={cardsRef}>
-      {defs.map((agent) => (
-        <AgentCard key={agent.id} def={agent} state={agents[agent.id].state} />
-      ))}
-    </div>
-  )
-
-  const cables = (
-    <svg
-      ref={svgRef}
-      className={`net__links net__links--${side}`}
-      viewBox={`0 0 ${wires.w} ${wires.h}`}
-      aria-hidden="true"
-    >
-      {wires.ys.map((y, i) => {
-        const agent = defs[i]
-        if (!agent) return null
-        const live = LIVE.includes(agents[agent.id].state)
-        // Cable routing: a short run out of the card, one smooth S-bend
-        // across the gap, then a run into the Core's edge. Each cable leaves
-        // its own column so the bends stay separate instead of overlapping
-        // into a bundle, and the run-outs are a fraction of the column's
-        // width rather than fixed pixels — on a narrow panel the gap can be
-        // 26px, where a hardcoded 16px run-out would overshoot the bend and
-        // double the cable back on itself.
-        const w = wires.w
-        const lead = Math.min(16, w * 0.3)
-        const fan = Math.min(6, w * 0.06)
-        const pad = Math.min(14, w * 0.25)
-        const end = wires.h / 2 + (i - (wires.ys.length - 1) / 2) * 15
-        const x1 = side === 'left' ? lead + i * fan : w - lead - i * fan
-        const x2 = side === 'left' ? w - pad : pad
-        const k = Math.abs(x2 - x1) * 0.5
-        const c1 = side === 'left' ? x1 + k : x1 - k
-        const c2 = side === 'left' ? x2 - k : x2 + k
-        const from = side === 'left' ? 0 : w
-        const to = side === 'left' ? w : 0
-        const d = `M ${from} ${y} H ${x1} C ${c1} ${y}, ${c2} ${end}, ${x2} ${end} H ${to}`
-        return (
-          <g key={agent.id}>
-            <path d={d} className="net__link" data-live={live} stroke={agent.color}
-                  style={{ color: agent.color }} />
-            <circle cx={x1} cy={y} r="2.1" fill={agent.color}
-                    className="net__node" style={{ color: agent.color }} />
-            {/* A real signal reaching the Core, not decoration: this only
-                exists while the backend has reported that agent as live. */}
-            {live ? (
-              <circle r="1.1" fill={agent.color} className="net__spark"
-                      style={{ color: agent.color }}>
-                <animateMotion dur="1.1s" repeatCount="indefinite" path={d} />
-              </circle>
-            ) : null}
-          </g>
-        )
-      })}
-    </svg>
-  )
-
-  return side === 'left' ? (
-    <>
-      {cards}
-      {cables}
-    </>
-  ) : (
-    <>
-      {cables}
-      {cards}
-    </>
-  )
+  return { boxRef, headRef, room, still }
 }
 
 export function AgentNetwork({ style }: { style?: CSSProperties } = {}) {
@@ -227,25 +114,18 @@ export function AgentNetwork({ style }: { style?: CSSProperties } = {}) {
   const tasks = useSession((s) => s.tasks)
   const activeTaskId = useSession((s) => s.activeTaskId)
   const setView = useSession((s) => s.setView)
+  const { boxRef, headRef, room, still } = useOrbit()
 
-  // The callout above the Core only ever shows a task that is genuinely in
-  // flight right now — never the last-known task once it's settled, and
-  // never placeholder text. When nothing is running it simply isn't there.
+  // The request over the Core is only ever one that is genuinely in flight —
+  // never the last-known task once it's settled, and never placeholder text.
   const liveTask = tasks.find((t) => t.id === activeTaskId && LIVE_TASK.includes(t.status))
-
-  const left = railOf(LEFT_IDS)
-  const right = railOf(RIGHT_IDS)
-  const shown = [...left, ...right]
-
-  const online = AGENTS.filter((a) => a.id !== 'paradox').length
-  const shownLive = shown.some((a) => LIVE.includes(agents[a.id].state))
-  const busy = LIVE.includes(agents.paradox.state) || shownLive
+  const engaged = TEAM.some((a) => ['work', 'ask'].includes(moodOf(agents[a.id].state)))
 
   // ---- phase: which of think / coordinate / execute is true right now ----
-  // Priority is deliberate: a shown agent actually running a tool ("execute")
-  // is a stronger signal than the orchestrator's own book-keeping state.
+  // Priority is deliberate: an agent actually running a tool ("execute") is a
+  // stronger signal than the orchestrator's own book-keeping state.
   let phase: CorePhase = 'idle'
-  if (shownLive) phase = 'executing'
+  if (engaged) phase = 'executing'
   else if (agents.paradox.state === 'working') phase = 'coordinating'
   else if (agents.paradox.state === 'thinking') phase = 'thinking'
 
@@ -273,6 +153,7 @@ export function AgentNetwork({ style }: { style?: CSSProperties } = {}) {
 
   const phaseIndex = phase === 'thinking' ? 0 : phase === 'coordinating' ? 1
     : phase === 'executing' ? 2 : learning ? 3 : -1
+  const stage = (i: number) => (i < phaseIndex ? 'done' : i === phaseIndex ? 'active' : 'pending')
 
   return (
     <section className="panel net" style={style}>
@@ -285,108 +166,130 @@ export function AgentNetwork({ style }: { style?: CSSProperties } = {}) {
         </button>
       </header>
 
-      <div className="net__body">
-        <Rail side="left" defs={left} agents={agents} />
+      <div className="orbit" ref={boxRef} data-still={still}>
+        {room ? <Sky {...room} phase={phase} pulseKey={pulseKey} agents={agents} /> : null}
 
-        <div className="core" data-busy={busy}>
-          <div className="core__head">
-            <div className="core__title">PARADOX CORE</div>
+        <div className="core__head" ref={headRef}>
+          <div className="core__title">PARADOX CORE</div>
 
-            {/* A stepper, not a caption: the words label the stages and the
-                rail under them fills to whichever one is true right now. */}
-            <div className="core__steps">
-              <div className="core__steps-words">
-                {PHASE_WORDS.map((word, i) => (
-                  <span key={word} className="core__step-word"
-                        data-state={i < phaseIndex ? 'done' : i === phaseIndex ? 'active' : 'pending'}>
-                    {word}
-                  </span>
-                ))}
+          {/* What the Core is working on right now, in the user's own words. */}
+          <div className="core__askbox">
+            {liveTask ? (
+              <div className="core__ask" key={liveTask.id} title={liveTask.goal}>
+                <MessageSquare size={11} />
+                <span className="core__ask-text">{liveTask.goal}</span>
               </div>
-              <div className="core__steps-rail">
-                <i className="core__rail" />
-                <i className="core__rail-fill"
-                   style={{ width: `${Math.max(phaseIndex, 0) * (100 / (PHASE_WORDS.length - 1))}%` }} />
-                {PHASE_WORDS.map((word, i) => (
-                  <i key={word} className="core__step-dot"
-                     data-state={i < phaseIndex ? 'done' : i === phaseIndex ? 'active' : 'pending'} />
-                ))}
-              </div>
-            </div>
+            ) : null}
           </div>
 
-          {/* What the Core is actually working on right now, in the user's own
-              words — not a caption, so it disappears the moment nothing is
-              live rather than freezing on the last thing asked. */}
-          {liveTask ? (
-            <div className="core__ask" key={liveTask.id}>
-              <MessageSquare size={11} />
-              <span className="core__ask-text">{liveTask.goal}</span>
+          {/* A stepper, not a caption: the words label the stages and the
+              rail under them fills to whichever one is true right now. */}
+          <div className="core__steps">
+            <div className="core__steps-words">
+              {PHASE_WORDS.map((word, i) => (
+                <span key={word} className="core__step-word" data-state={stage(i)}>{word}</span>
+              ))}
             </div>
-          ) : null}
-
-          <CoreOrb phase={phase} pulseKey={pulseKey} />
-
-          <div className="core__foot">
-            <span className="core__pill">
-              <i className="core__pill-dot" data-on={online > 0} />
-              {online} AGENTS ONLINE
-            </span>
+            <div className="core__steps-rail">
+              <i className="core__rail" />
+              <i className="core__rail-fill"
+                 style={{ width: `${Math.max(phaseIndex, 0) * (100 / (PHASE_WORDS.length - 1))}%` }} />
+              {PHASE_WORDS.map((word, i) => (
+                <i key={word} className="core__step-dot" data-state={stage(i)} />
+              ))}
+            </div>
           </div>
         </div>
 
-        <Rail side="right" defs={right} agents={agents} />
+        {room ? TEAM.map((agent) => (
+          <AgentBadge key={agent.id} def={agent} runtime={agents[agent.id]} orbit={room.orbit} />
+        )) : null}
+
+        <span className="core__pill">
+          <i className="core__pill-dot" data-on="true" />
+          {TEAM.length} AGENTS ONLINE
+        </span>
       </div>
     </section>
   )
 }
 
-function sameYs(a: number[], b: number[]): boolean {
-  return a.length === b.length && a.every((v, i) => v === b[i])
+/** Everything that is not an agent: the ring, the planet, and the lines of whoever is working. */
+function Sky({ w, h, orbit: o, phase, pulseKey, agents }: {
+  w: number
+  h: number
+  orbit: Orbit
+  phase: CorePhase
+  pulseKey: number
+  agents: Record<string, AgentRuntime>
+}) {
+  // CoreOrb draws its planet at 47% across and 54% down whatever box it is
+  // given, 0.234 of that box's height in radius (see `draw` in CoreOrb.tsx).
+  const tall = o.planet / 0.234
+  const wide = tall * 1.35
+  const ring = (k: number) => (
+    <ellipse cx={o.cx} cy={o.cy} rx={o.rx * k} ry={o.ry * k} className="orbit__ring"
+             transform={`rotate(${(o.tilt * 180) / Math.PI} ${o.cx} ${o.cy})`} />
+  )
+  return (
+    <>
+      <svg className="orbit__layer" viewBox={`0 0 ${w} ${h}`} aria-hidden="true">
+        {ring(1)}
+        {ring(0.8)}
+      </svg>
+      <div className="orbit__core" style={{ width: wide, height: tall, left: o.cx - wide * 0.4724, top: o.cy - tall * 0.537 }}>
+        <CoreOrb phase={phase} pulseKey={pulseKey} />
+      </div>
+      <svg className="orbit__layer" viewBox={`0 0 ${w} ${h}`} aria-hidden="true">
+        {TEAM.map((agent) => {
+          const mood = moodOf(agents[agent.id].state)
+          if (mood === 'rest') return null
+          const d = wire(o, agent.id)
+          return (
+            <g key={agent.id} className="orbit__wire" data-mood={mood} style={{ '--tone': agent.color } as CSSProperties}>
+              <path d={d} pathLength={1} />
+              {/* A real signal, not decoration: only while this agent is at work. */}
+              {mood === 'work' ? (
+                <circle r={Math.max(1.6, o.rest * 0.17)}>
+                  <animateMotion dur="1.3s" repeatCount="indefinite" path={d} />
+                </circle>
+              ) : null}
+            </g>
+          )
+        })}
+      </svg>
+    </>
+  )
 }
 
-function AgentCard({ def, state }: { def: AgentDef; state: AgentState }) {
+function AgentBadge({ def, runtime, orbit }: { def: AgentDef & { id: Seat }; runtime: AgentRuntime; orbit: Orbit }) {
   const setView = useSession((s) => s.setView)
-  const Icon = ICONS[def.id] ?? Globe
-  const live = LIVE.includes(state)
+  const Icon = ICONS[def.id]
+  const mood = moodOf(runtime.state)
+  const spot = mood === 'rest' ? orbit.home[def.id] : orbit.dock[def.id]
+  const size = 2 * (mood === 'rest' ? orbit.rest : orbit.busy)
+  const role = def.role.replace(' Agent', '')
+  const words = wordsFor(runtime)
 
   return (
     <button
       type="button"
-      className="acard2"
-      data-live={live}
-      style={{ ['--tone' as string]: def.color }}
+      className="sat"
+      data-mood={mood}
+      style={{ '--tone': def.color, '--size': `${size}px`, transform: `translate(${spot.x}px, ${spot.y}px)` } as CSSProperties}
+      title={`${role}: ${words}`}
       onClick={() => setView('agents')}
     >
-      <span className="acard2__icon">
-        <Icon size={17} />
+      <span className="sat__badge">
+        <Icon />
+        {runtime.state === 'completed' ? <i className="sat__mark"><Check strokeWidth={3.5} /></i> : null}
+        {mood === 'ask' || mood === 'bad' ? <i className="sat__mark">!</i> : null}
       </span>
-      <span className="acard2__text">
-        {/* The role and the word AGENT are separate spans so the suffix can
-            stand down on a narrow card (see dashboard.css). Every card in a
-            panel titled AGENT NETWORK is an agent, so it is the one word
-            here that carries no information — and dropping it is what keeps
-            "COMMUNICATION" on a single readable line at 1366. */}
-        <span className="acard2__name">
-          <span className="acard2__role">{def.role.replace(' Agent', '').toUpperCase()}</span>
-          <span className="acard2__suffix"> AGENT</span>
-        </span>
-        <span className="acard2__status">
-          <span className="acard2__dot-wrap">
-            <i className="acard2__pulse" data-live={live} />
-            <i className="acard2__dot" data-live={live} />
-          </span>
-          {statusText(state)}
-        </span>
+      {/* Keyed by side, so the words fade in on the new side instead of jumping across the badge. */}
+      <span className="sat__words" key={spot.words} data-side={spot.words} style={{ maxWidth: Math.max(0, spot.room), marginLeft: spot.shift }}>
+        <span className="sat__name">{(SHORT[def.id] ?? role).toUpperCase()}</span>
+        <span className="sat__state">{words}</span>
       </span>
-      {/* Four bars that only move while the backend has this agent live —
-          idle they sit at their resting heights rather than miming work. */}
-      <span className="acard2__act" data-live={live} aria-hidden="true">
-        {[0.45, 0.85, 0.6, 1].map((tall, i) => (
-          <i key={i} style={{ height: `${tall * 100}%`, animationDelay: `${i * 0.14}s` }} />
-        ))}
-      </span>
-      <span className="acard2__edge" />
     </button>
   )
 }

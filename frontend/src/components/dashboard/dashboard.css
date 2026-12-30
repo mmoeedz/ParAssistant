@@ -44,7 +44,10 @@
   left: 0;
   right: 0;
   /* Matches .ring__svg's own sizing (square, width-driven) instead of a
-     fixed height, so the percentage stays centred on the ring at any size. */
+     fixed height, so the percentage stays centred on the ring at any size —
+     its cap included, or on a wide rail the number slides below the middle. */
+  max-width: calc(84px * var(--ui-scale));
+  margin-inline: auto;
   aspect-ratio: 1;
   display: grid;
   place-items: center;
@@ -234,6 +237,11 @@
 
 /* ----------------------------------------------------------- task card -- */
 
+/* The card is a box of its own, so it stands clear of the panel's title. */
+.panel__body:has(> .taskcard) {
+  padding-top: calc(8px * var(--ui-scale));
+}
+
 .taskcard {
   display: flex;
   align-items: center;
@@ -364,6 +372,51 @@
   padding: var(--sp-1) 0 var(--sp-2);
 }
 
+/* In the app shell the left column has to end with the window. The map is the
+   one thing in it that stays itself at any size, so it takes up the slack. */
+@media (min-width: 1100px) and (min-height: 560px) {
+  .wcol--left > .panel--map {
+    flex: 0 1 auto;
+    min-height: calc(150px * var(--ui-scale));
+  }
+
+  .panel--map > .panel__body {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .panel--map .map {
+    position: relative;
+    flex: 0 1 auto;
+    aspect-ratio: 120 / 52;
+    max-height: 31vh;
+    min-height: calc(56px * var(--ui-scale));
+    margin-bottom: var(--sp-2);
+    padding: 0;
+  }
+
+  .panel--map .map__svg {
+    position: absolute;
+    inset: 0;
+    height: 100%;
+    max-height: none;
+  }
+
+  .panel--map .stats4 {
+    flex: none;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: calc(4px * var(--ui-scale));
+  }
+
+  /* One line each, so the row stays a row on the narrowest laptop. */
+  .panel--map .stats4 .stat__label {
+    font-size: min(var(--text-xs), 3.3cqi);
+    letter-spacing: 0;
+    white-space: nowrap;
+  }
+}
+
 /* Width-driven, so it fills its panel — but capped by the viewport's
    height too. On a 32:9 screen the left rail is ~1300px wide and the map's
    natural height at that width pushed the column past the bottom of the
@@ -374,84 +427,6 @@
   width: 100%;
   height: auto;
   max-height: 31vh;
-}
-
-.map__dot {
-  fill: var(--text-dim);
-  opacity: 0.22;
-}
-
-.map__node {
-  opacity: 0.5;
-  transition: opacity var(--med) var(--ease);
-}
-
-.map__node[data-on='true'] {
-  opacity: 1;
-}
-
-.map__halo {
-  opacity: 0.14;
-}
-
-.map__node[data-on='true'] .map__halo {
-  opacity: 0.3;
-  animation: halo-pulse 2.6s var(--ease) infinite;
-}
-
-.map__node[data-on='true'] circle:last-child {
-  animation: node-flash 2.2s var(--ease) infinite;
-}
-
-@keyframes halo-pulse {
-  0%, 100% { opacity: 0.16; transform: scale(1); }
-  50% { opacity: 0.42; transform: scale(1.25); }
-}
-
-@keyframes node-flash {
-  0%, 100% { opacity: 0.75; }
-  50% { opacity: 1; }
-}
-
-.map__arc {
-  fill: none;
-  stroke-width: 0.5;
-  stroke-opacity: 0.6;
-  stroke-linecap: round;
-  transition: stroke-opacity var(--med) var(--ease), stroke-width var(--med) var(--ease);
-}
-
-.map__arc[data-on='true'] {
-  stroke-opacity: 1;
-  stroke-width: 0.7;
-  stroke-dasharray: 2 3;
-  animation: arc-flow 1.4s linear infinite;
-}
-
-/* The dot that actually travels the route, via animateMotion on the path. */
-.map__pulse {
-  opacity: 0.9;
-}
-
-/* The vertical light columns the reference puts over its busiest nodes. */
-.map__beam {
-  stroke-linecap: round;
-  opacity: 0.45;
-  transition: opacity var(--med) var(--ease);
-}
-
-.map__node[data-on='true'] .map__beam {
-  opacity: 1;
-  animation: beam-breathe 2.8s var(--ease) infinite;
-}
-
-@keyframes beam-breathe {
-  0%, 100% { opacity: 0.55; }
-  50% { opacity: 1; }
-}
-
-@keyframes arc-flow {
-  to { stroke-dashoffset: -10; }
 }
 
 /* Four across wherever they fit — "Active Agents" is the widest label and it
@@ -509,6 +484,30 @@
   flex-direction: column;
 }
 
+/* When there are more stories than room, the last one fades out rather than
+   being sliced through, until the list is scrolled to its end. */
+@property --news-fade {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+.panel--feed > .panel__body {
+  mask-image: linear-gradient(to top, transparent, #000 var(--news-fade));
+  animation: news-fade linear both;
+  animation-timeline: scroll(self);
+}
+
+@keyframes news-fade {
+  0%,
+  70% {
+    --news-fade: 30px;
+  }
+  100% {
+    --news-fade: 0px;
+  }
+}
+
 .news li + li {
   border-top: 1px solid var(--hairline);
 }
@@ -549,497 +548,322 @@
   color: var(--text-faint);
 }
 
-/* -------------------------------------------------------- agent network -- */
+/* -------------------------------------------------------- agent network --
+
+   The Core is a planet and the agents rest on a ring round it. Positions are
+   worked out from the panel's measured size (see orbit.ts), so there is one
+   arrangement here at every width; all this file decides is how tall the
+   panel asks to be and what each part looks like. ---------------------- */
 
 .net {
   flex: none;
 }
 
-/* ------------------------------------------------------------------------
-   The network has three compositions, and the panel's own width picks one.
-
-   Not the viewport's width: the same panel is ~900px inside a 1920
-   dashboard, ~570px inside a 1280 one, and full-bleed on a phone. A media
-   query cannot tell those apart, which is why this whole section is
-   container queries and there is not one @media rule in it.
-
-       WIDE     cards | cables | CORE | cables | cards
-       MEDIUM   cards |          CORE |          cards
-       COMPACT  cards   cards
-                     CORE
-
-   Each zone states its minimum, preferred and maximum size once:
-
-     --net-card   floor = the width at which the longest role name still
-                  fits one line once the card sheds its own chrome (see the
-                  acard container query); preferred tracks the panel; the
-                  cap is what stops an ultrawide growing 400px cards
-                  instead of leaving whitespace.
-     --net-cable  the S-bend gap, and the first thing to give ground — it
-                  carries no text. The cable geometry is measured from the
-                  rendered box (see useWires), so a narrower column simply
-                  draws a tighter bend.
-
-   The Core takes what is left. Where these floors stop fitting side by side
-   is where the composition changes, and both thresholds are in `em` so they
-   move with the type scale rather than being pixel numbers that happened to
-   be true on one monitor.
-
-   Nothing here sets a panel height. The network is exactly as tall as the
-   Core's clamp resolves to, which is what keeps it compact on a wide screen
-   and lets it grow when it recomposes. ---------------------------------- */
-
-.net__body {
-  --net-card: clamp(calc(168px * var(--ui-scale)), 22cqi, calc(264px * var(--ui-scale)));
-  --net-cable: clamp(20px, 6cqi, calc(88px * var(--ui-scale)));
-
+.orbit {
   position: relative;
-  display: grid;
-  gap: var(--sp-2);
-  padding: 0 clamp(var(--sp-3), 2.5cqi, var(--sp-4)) clamp(var(--sp-3), 2.5cqi, var(--sp-4));
-  min-height: 0;
-  /* COMPACT is the default, so the two arrangements below are purely
-     additive rather than a pile of overrides undoing this one. */
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-template-areas:
-    'left right'
-    'core core';
+  flex: 1;
+  /* Everything inside is placed, so this is the only thing that gives the
+     panel its height: the least that still fits four agents one above the
+     other, and more on a wider panel. A taller column hands it the rest. */
+  min-height: clamp(calc(172px * var(--ui-scale) + 26px), 19cqi, calc(300px * var(--ui-scale)));
+  margin: 0 clamp(var(--sp-2), 1.6cqi, var(--sp-4)) var(--sp-2);
+  font-size: var(--text-xs);
 }
 
-/* One column, explicitly minmax(0, 1fr) rather than the implicit `auto` a
-   bare grid would use: `auto` sizes to the card's max-content, so a card
-   whose name wants 240px simply overflowed a 172px rail and spilled past
-   the panel's edge. Equal auto-rows keep the three cards the same height,
-   which is what lets the cables' endpoints stay evenly spaced. */
-.net__cards {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  grid-auto-rows: 1fr;
-  gap: var(--sp-2);
-  min-width: 0;
-}
-
-/* Tall enough for the 36px icon and two lines of text, growing to share
-   whatever height the panel actually has. */
-.net__cards > * {
-  min-height: calc(52px * var(--ui-scale));
-}
-
-.net__cards--left {
-  grid-area: left;
-}
-
-.net__cards--right {
-  grid-area: right;
-}
-
-.core {
-  grid-area: core;
-}
-
-.net__links {
-  display: none;
-}
-
-/* One column of cards below the width where a name would have to truncate. */
-@container panel (max-width: 26em) {
-  .net__body {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas:
-      'left'
-      'right'
-      'core';
-  }
-}
-
-/* ---- medium: three zones, no cables ---------------------------------
-   Two rails flanking the Core is the composition worth keeping longest —
-   it is what makes this read as a network rather than a list. The cables
-   are what goes first, because they cost ~70px of width and carry no
-   information the rails' own colour coding does not.
-
-   Both thresholds are in `em` rather than px, so they track the type scale:
-   the same panel needs proportionally more room once --ui-scale opens the
-   type up on a 2560 display, and a pixel figure tuned at 1920 would let the
-   wide layout back in where it no longer fits. */
-@container panel (min-width: 43em) {
-  .net__body {
-    grid-template-columns: var(--net-card) minmax(0, 1fr) var(--net-card);
-    grid-template-areas: 'left core right';
-    gap: var(--sp-3);
-  }
-}
-
-/* ---- wide: the full arrangement, cables included -------------------- */
-@container panel (min-width: 47em) {
-  .net__body {
-    grid-template-columns:
-      var(--net-card)
-      var(--net-cable)
-      minmax(0, 1fr)
-      var(--net-cable)
-      var(--net-card);
-    grid-template-areas: 'left lcable core rcable right';
-    gap: 0;
-  }
-
-  .net__links--left {
-    display: block;
-    grid-area: lcable;
-  }
-
-  .net__links--right {
-    display: block;
-    grid-area: rcable;
-  }
-
-  .net__cards {
-    gap: var(--sp-3);
-  }
-}
-
-/* Rounded, with the bottom-left corner cut back — the same chamfer language
-   as the core panel next to it. Built the same way too: this element is the
-   hairline, the ::before inset by 1px is the fill, and both share the clip
-   so the cut edge keeps its border. */
-.acard2 {
-  --card-cut: polygon(0 0, 100% 0, 100% 100%, 15px 100%, 0 calc(100% - 15px));
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: clamp(7px, 5cqi, calc(11px * var(--ui-scale)));
-  padding: calc(9px * var(--ui-scale)) clamp(8px, 5cqi, calc(11px * var(--ui-scale)));
-  /* The card asks about its own width, not the panel's: the two rails and
-     the roster grid give it quite different widths for the same panel. */
-  container-type: inline-size;
-  container-name: acard;
-  border: 0;
-  border-radius: 11px;
-  clip-path: var(--card-cut);
-  background: color-mix(in srgb, var(--tone) 55%, transparent);
-  text-align: left;
-  isolation: isolate;
-  transition: background var(--fast) var(--ease);
-}
-
-.acard2::before {
-  content: '';
+.orbit__layer {
   position: absolute;
-  inset: 1px;
-  z-index: -1;
-  border-radius: 10px;
-  clip-path: var(--card-cut);
-  background: linear-gradient(
-    100deg,
-    color-mix(in srgb, var(--tone) 8%, var(--surface-solid)),
-    var(--surface-solid) 64%
-  );
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
 }
 
-.acard2:hover {
-  background: color-mix(in srgb, var(--tone) 78%, transparent);
+.orbit__ring {
+  fill: none;
+  stroke: var(--text);
+  stroke-opacity: 0.14;
 }
 
-.acard2[data-live='true'] {
-  background: var(--tone);
+/* The planet's own box. Its stars and meteors fade out toward the edge of
+   it rather than stopping in a straight line. */
+.orbit__core {
+  position: absolute;
+  pointer-events: none;
+  -webkit-mask-image: radial-gradient(closest-side, #000 74%, transparent);
+  mask-image: radial-gradient(closest-side, #000 74%, transparent);
 }
 
-.acard2[data-live='true']::before {
-  background: linear-gradient(
-    100deg,
-    color-mix(in srgb, var(--tone) 16%, var(--surface-solid)),
-    var(--surface-solid) 70%
-  );
+.cw {
+  position: absolute;
+  inset: 6% 4% 4%;
+  width: 92%;
+  height: 90%;
+  overflow: visible;
 }
 
-.acard2__icon {
+.cw canvas {
+  position: absolute;
+  display: block;
+}
+
+/* ---- the line from a working agent to the Core ---- */
+
+.orbit__wire {
+  /* It connects once the agent has arrived, not while it is on the way. */
+  animation: orbit-in 300ms var(--ease) 620ms backwards;
+}
+
+.orbit__wire path {
+  fill: none;
+  stroke: var(--tone);
+  stroke-width: calc(1.7px * var(--ui-scale));
+  stroke-linecap: round;
+}
+
+.orbit__wire circle {
+  fill: var(--tone);
+}
+
+.orbit__wire[data-mood='ask'],
+.sat[data-mood='ask'] {
+  --tone: var(--warn) !important;
+}
+
+.orbit__wire[data-mood='bad'],
+.sat[data-mood='bad'] {
+  --tone: var(--danger) !important;
+}
+
+.orbit__wire[data-mood='bad'] path {
+  stroke-dasharray: 0.03 0.04;
+}
+
+/* ---- an agent: a round badge, with its words beside, over or under it ---- */
+
+.sat {
+  position: absolute;
+  left: 0;
+  top: 0;
+  /* The button is the badge, centred on its place; the words hang off it. */
+  width: var(--size);
+  height: var(--size);
+  margin: calc(var(--size) / -2) 0 0 calc(var(--size) / -2);
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--text-dim);
+  transition: transform 900ms cubic-bezier(0.45, 0, 0.15, 1), width 500ms var(--ease),
+    height 500ms var(--ease), margin 500ms var(--ease);
+}
+
+.sat[data-mood]:not([data-mood='rest']) {
+  z-index: 1;
+}
+
+.orbit[data-still='true'] .sat,
+.orbit[data-still='true'] .sat__badge {
+  transition: none;
+}
+
+.sat__badge {
+  position: absolute;
+  inset: 0;
   display: grid;
   place-items: center;
-  width: calc(36px * var(--ui-scale));
-  height: calc(36px * var(--ui-scale));
-  flex: none;
-  border-radius: var(--r-full);
-  border: 1.5px solid color-mix(in srgb, var(--tone) 75%, transparent);
-  background: color-mix(in srgb, var(--tone) 12%, transparent);
+  border-radius: 50%;
+  border: 1.2px solid color-mix(in srgb, var(--tone) 55%, transparent);
+  background: color-mix(in srgb, var(--tone) 8%, var(--surface-solid));
+  color: color-mix(in srgb, var(--tone) 80%, var(--surface-solid));
+  transition: background var(--med) var(--ease);
+}
+
+.sat__badge > svg {
+  width: 50%;
+  height: 50%;
+}
+
+.sat:hover .sat__badge,
+.sat:focus-visible .sat__badge {
+  border-color: var(--tone);
   color: var(--tone);
-  box-shadow: inset 0 0 12px color-mix(in srgb, var(--tone) 18%, transparent),
-    0 0 10px color-mix(in srgb, var(--tone) 22%, transparent);
 }
 
-.acard2__text {
-  flex: 1;
-  min-width: 0;
+.sat:focus-visible {
+  outline: none;
 }
 
-/* Wraps rather than truncates. "FILE & SYSTEM AGENT" and "COMMUNICATION
-   AGENT" do not fit one line of a rail card at any size this layout uses,
-   and a name ellipsed to "COMMUNICA…" identifies nothing — two lines cost a
-   few pixels of card height that the rail has to spare. Two is the cap, so
-   a renamed agent cannot stretch its row.
-   Was #fff, which disappeared against the light theme's white card. */
-.acard2__name {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  font-size: var(--text-xs);
+.sat:focus-visible .sat__badge {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.sat[data-mood]:not([data-mood='rest']) .sat__badge {
+  border: 1.8px solid var(--tone);
+  background: color-mix(in srgb, var(--tone) 22%, var(--surface-solid));
+  color: var(--tone);
+}
+
+/* One quiet ring, only round somebody who is busy or needs an answer. */
+.sat[data-mood='work'] .sat__badge::after,
+.sat[data-mood='ask'] .sat__badge::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1px solid var(--tone);
+  animation: orbit-ripple 1.8s ease-out infinite;
+}
+
+.sat__mark {
+  position: absolute;
+  right: -14%;
+  top: -14%;
+  display: grid;
+  place-items: center;
+  width: max(11px, 40%);
+  height: max(11px, 40%);
+  border-radius: 50%;
+  background: var(--tone);
+  color: var(--surface-solid);
+  font-style: normal;
+  font-size: max(9px, calc(var(--size) * 0.3));
   font-weight: 700;
-  line-height: 1.25;
-  letter-spacing: 0.03em;
+  line-height: 1;
+}
+
+.sat[data-mood='rest'] .sat__mark {
+  background: var(--success);
+}
+
+.sat__mark svg {
+  width: 66%;
+  height: 66%;
+}
+
+.sat__words {
+  position: absolute;
+  top: 50%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: max-content;
+  line-height: 1.18;
+  /* The ring passes behind the words, not through them. */
+  background: var(--surface);
+  text-align: left;
+  transform: translateY(-50%);
+  animation: orbit-in 320ms var(--ease) 200ms backwards;
+}
+
+.sat__words[data-side='right'] {
+  left: calc(100% + 0.6em);
+}
+
+.sat__words[data-side='left'] {
+  right: calc(100% + 0.6em);
+  text-align: right;
+}
+
+.sat__words[data-side='below'] {
+  left: 50%;
+  top: calc(100% + 0.3em);
+  text-align: center;
+  transform: translateX(-50%);
+}
+
+.sat__words[data-side='above'] {
+  left: 50%;
+  top: auto;
+  bottom: calc(100% + 0.3em);
+  text-align: center;
+  transform: translateX(-50%);
+}
+
+.sat__name,
+.sat__state {
+  /* Cut at the side only: the lines are set close, and `hidden` would take
+     the tails off the letters as well. */
+  min-width: 0;
+  overflow-x: clip;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sat__name {
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.sat__state {
+  color: var(--text-faint);
+}
+
+.sat[data-mood]:not([data-mood='rest']) .sat__name {
   color: var(--text);
 }
 
-/* The status line takes the agent's own colour, as in the reference — the
-   card is colour-coded end to end rather than only at its border. */
-.acard2__status {
-  display: flex;
-  align-items: center;
-  gap: calc(5px * var(--ui-scale));
-  margin-top: calc(3px * var(--ui-scale));
-  font-size: var(--text-xs);
+.sat[data-mood]:not([data-mood='rest']) .sat__state {
   color: var(--tone);
 }
 
-.acard2__dot {
-  width: calc(5px * var(--ui-scale));
-  height: calc(5px * var(--ui-scale));
-  border-radius: var(--r-full);
-  background: var(--tone);
-  box-shadow: 0 0 6px var(--tone);
+@keyframes orbit-in {
+  from { opacity: 0; }
 }
 
-.acard2__dot[data-live='true'] {
-  background: var(--success);
-  box-shadow: 0 0 6px var(--success);
+@keyframes orbit-ripple {
+  from { transform: scale(1); opacity: 0.8; }
+  to { transform: scale(1.5); opacity: 0; }
 }
 
-/* Four bars on the right edge. They only animate while the agent is live —
-   see the comment beside them in AgentNetwork.tsx. */
-.acard2__act {
-  display: flex;
-  align-items: flex-end;
-  gap: 2px;
-  height: calc(13px * var(--ui-scale));
-  flex: none;
-  opacity: 0.5;
-}
+@media (prefers-reduced-motion: reduce) {
+  .sat,
+  .sat__badge {
+    transition: none;
+  }
 
-.acard2__act i {
-  width: 2px;
-  border-radius: 1px;
-  background: var(--tone);
-}
+  .sat__words,
+  .orbit__wire,
+  .sat .sat__badge::after {
+    animation: none;
+  }
 
-.acard2__act[data-live='true'] {
-  opacity: 1;
-}
-
-.acard2__act[data-live='true'] i {
-  box-shadow: 0 0 5px var(--tone);
-  animation: act-bar 0.9s var(--ease) infinite;
-}
-
-/* On a narrow card the chrome stands down before the name does. The four
-   activity bars repeat what the status dot beside "Working" already says,
-   and the icon can give up four pixels — together that is about 30px of
-   width handed back to the agent's name, which is the one thing on this
-   card that cannot be inferred from anything else. */
-@container acard (max-width: 14.6em) {
-  .acard2__act {
+  .orbit__wire circle {
     display: none;
   }
-
-  .acard2__icon {
-    width: calc(32px * var(--ui-scale));
-    height: calc(32px * var(--ui-scale));
-  }
-
-  .acard2__suffix {
-    display: none;
-  }
-
-  /* Tracking is the last thing to go, and it buys the ~8px that keeps
-     "COMMUNICATION" — the longest role here — on one line at the narrowest
-     card this layout produces. */
-  .acard2__name {
-    letter-spacing: 0;
-  }
-}
-
-@keyframes act-bar {
-  0%, 100% { transform: scaleY(0.45); }
-  50% { transform: scaleY(1); }
-}
-
-/* The nub where this card's cable leaves it. It sits 3px outside the card,
-   which is right when a cable column is there to meet it and just a stray
-   dot (and 3px of phantom scroll width) when there is not. */
-.acard2__edge {
-  display: none;
-  position: absolute;
-  right: -3px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: calc(6px * var(--ui-scale));
-  height: calc(6px * var(--ui-scale));
-  border-radius: var(--r-full);
-  background: var(--tone);
-  opacity: 0.85;
-}
-
-@container panel (min-width: 47em) {
-  .acard2__edge {
-    display: block;
-  }
-}
-
-.acard2[data-live='true'] .acard2__edge {
-  opacity: 1;
-  box-shadow: 0 0 8px var(--tone);
-}
-
-/* On the right-hand rail the cable leaves from the card's inner edge, so the
-   nub and the chamfered corner both mirror. */
-.net__cards--right .acard2 {
-  --card-cut: polygon(0 0, 100% 0, 100% calc(100% - 15px), calc(100% - 15px) 100%, 0 100%);
-}
-
-.net__cards--right .acard2__edge {
-  right: auto;
-  left: -3px;
-}
-
-/* The cables fill their grid column; the geometry inside is recomputed from
-   the rendered box on every relayout (see useWires), so there is nothing to
-   size here beyond "take the column".
-
-   The aspect-ratio is load-bearing rather than cosmetic. This SVG's viewBox
-   is written from a live measurement, which gives it an intrinsic ratio of
-   roughly 88 x (however tall the panel is). `height: 100%` falls back to
-   that intrinsic size while the row is still being measured — so the panel's
-   own content height came to include the cables' last measured height, which
-   then became the new row height, which the cables were measured against
-   again. Pinning the ratio breaks the loop: the cables contribute ~1px to
-   intrinsic sizing, and once the row is definite `height: 100%` takes over
-   and the ratio is ignored. */
-.net__links {
-  width: 100%;
-  height: 100%;
-  aspect-ratio: 88 / 1;
-  min-height: 0;
-  align-self: stretch;
-}
-
-/* A smooth glowing path rather than a wire — the motion cue is the particle
-   riding it (.net__spark), not a marching-ants dash. */
-.net__link {
-  fill: none;
-  stroke-width: 1.8;
-  stroke-opacity: 0.9;
-  stroke-linejoin: round;
-  stroke-linecap: round;
-  filter: drop-shadow(0 0 2.5px currentColor);
-  transition: stroke-opacity var(--med) var(--ease), stroke-width var(--med) var(--ease);
-}
-
-.net__link[data-live='true'] {
-  stroke-opacity: 1;
-  stroke-width: 2.2;
-  filter: drop-shadow(0 0 5px currentColor);
-}
-
-/* The tap partway along each run, as in the reference. */
-.net__node {
-  filter: drop-shadow(0 0 3px currentColor);
-}
-
-.net__spark {
-  filter: drop-shadow(0 0 2.5px currentColor);
 }
 
 /* --------------------------------------------------------------- core -- */
 
-/* The reference frames the core in a HUD panel with chamfered corners: the
-   outer element is the hairline, the ::before inset by 1px is the fill. */
-.core {
-  --notch: 20px;
-  --core-cut: polygon(
-    var(--notch) 0,
-    100% 0,
-    100% calc(100% - var(--notch)),
-    calc(100% - var(--notch)) 100%,
-    0 100%,
-    0 var(--notch)
-  );
-  position: relative;
-  border: 0;
-  background: var(--accent-line);
-  clip-path: var(--core-cut);
-  /* The Core's own minimum / preferred / maximum, and the only thing that
-     sets the network panel's height.
-
-     The orb inside is absolutely positioned and contributes no height, so
-     without this the Core would collapse to nothing. Stated against the
-     panel's width so the Core stays in proportion to the rails beside it:
-     a floor where it is still legible, a preferred size that tracks the
-     panel, and a ceiling so a 3440px monitor gets balanced whitespace
-     rather than an enormous planet. The cards' own rows are shorter than
-     this, so this figure is what the panel's height resolves to — which is
-     why the network is compact by construction rather than by being told
-     to be. */
-  min-height: clamp(calc(172px * var(--ui-scale)), 19cqi, calc(300px * var(--ui-scale)));
-  isolation: isolate;
-  /* The header inside scales off this panel's own width, not the viewport's —
-     how wide it gets depends on the whole three-column layout, so a viewport
-     media query is the wrong measure. */
-  container-type: inline-size;
-}
-
-.core::before {
-  content: '';
-  position: absolute;
-  inset: 1px;
-  clip-path: var(--core-cut);
-  background: radial-gradient(circle at 50% 55%, rgba(255, 255, 255, 0.035), transparent 65%),
-    var(--surface-solid);
-  z-index: -1;
-}
-
-/* A top row across the panel: title on the left, stage stepper on the right,
-   the globe filling the space beneath them both. */
+/* One row: the title, the request in the middle, the stage on the right. The
+   two outer columns are equal, so the request stays over the planet. */
 .core__head {
   position: absolute;
-  top: 16px;
-  left: var(--sp-5);
-  right: var(--sp-5);
-  z-index: 1;
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--sp-4);
+  top: calc(9px * var(--ui-scale));
+  left: 0;
+  right: 0;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr);
+  align-items: center;
+  gap: var(--sp-3);
+  min-height: 2em;
   pointer-events: none;
 }
 
 .core__title {
-  min-width: 0;
-  font-size: calc(15px * var(--ui-scale));
+  font-size: max(12px, calc(14px * var(--ui-scale)));
   font-weight: 700;
   letter-spacing: 0.1em;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
   color: var(--accent);
-  text-shadow: 0 0 16px color-mix(in srgb, var(--accent) 55%, transparent),
-    0 1px 7px rgba(0, 0, 0, 0.9);
 }
 
 /* THINK · COORDINATE · EXECUTE · LEARN — real states, not a caption. See the
    comment above PHASE_WORDS in AgentNetwork.tsx for what each maps to. The
    rail beneath fills to whichever stage is true right now. */
 .core__steps {
-  flex: none;
-  min-width: 0;
+  justify-self: end;
 }
 
 .core__steps-words {
@@ -1049,12 +873,12 @@
 }
 
 .core__step-word {
-  font-size: var(--text-xs);
+  font-size: 0.92em;
   font-weight: 600;
   letter-spacing: 0.1em;
+  line-height: 1.2;
   white-space: nowrap;
-  color: var(--text-dim);
-  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.9);
+  color: var(--text-faint);
   transition: color var(--med) var(--ease);
 }
 
@@ -1064,7 +888,6 @@
 
 .core__step-word[data-state='active'] {
   color: var(--accent-hi);
-  text-shadow: 0 0 10px color-mix(in srgb, var(--accent) 65%, transparent);
 }
 
 .core__steps-rail {
@@ -1073,7 +896,7 @@
   justify-content: space-between;
   align-items: center;
   height: calc(10px * var(--ui-scale));
-  margin-top: calc(5px * var(--ui-scale));
+  margin-top: calc(3px * var(--ui-scale));
 }
 
 /* The unlit rail, and the lit section over it. Both are inset by half a dot
@@ -1095,7 +918,6 @@
 .core__rail-fill {
   max-width: calc(100% - 6px);
   background: var(--accent);
-  box-shadow: 0 0 7px var(--accent);
   transition: width var(--slow, 420ms) var(--ease);
 }
 
@@ -1106,17 +928,16 @@
   flex: none;
   border-radius: var(--r-full);
   background: var(--border-strong);
-  transition: background var(--med) var(--ease), box-shadow var(--med) var(--ease);
+  transition: background var(--med) var(--ease);
 }
 
 .core__step-dot[data-state='done'] {
   background: var(--accent);
-  box-shadow: 0 0 7px var(--accent);
 }
 
 .core__step-dot[data-state='active'] {
   background: var(--accent-hi);
-  box-shadow: 0 0 8px var(--accent), 0 0 16px color-mix(in srgb, var(--accent) 60%, transparent);
+  box-shadow: 0 0 8px var(--accent);
   animation: phase-pulse 1.2s var(--ease) infinite;
 }
 
@@ -1125,82 +946,19 @@
   50% { transform: scale(1.35); }
 }
 
-/* A narrow core panel cannot hold the title and four spelled-out stage names
-   on one line. The words go, not their sizes: shrinking THINK · COORDINATE ·
-   EXECUTE · LEARN until they fit meant 8px type that nobody could read, which
-   is a worse answer than dropping the captions and keeping the rail. The rail
-   still shows which of the four stages is live, and how far through, via the
-   dots and the fill — the same information, told with less room.
-
-   Narrower still, the rail itself goes and the title takes the header.
-
-   These two thresholds are in `em`, not `px`, and that is load-bearing. In a
-   container query `em` resolves against the container's own font size, which
-   here rides --ui-scale — so the question being asked is "is there room for
-   this text", not "is the box under some number of pixels". A pixel
-   threshold tuned at 1920 let the words back in on a 2560 monitor where the
-   same words were 12% wider, and they overflowed the panel. */
-@container (max-width: 36em) {
-  .core__title {
-    font-size: calc(12px * var(--ui-scale));
-    letter-spacing: 0.05em;
-  }
-
-  .core__steps-words {
-    display: none;
-  }
-
-  .core__steps {
-    width: calc(82px * var(--ui-scale));
-  }
-
-  .core__steps-rail {
-    margin-top: 0;
-  }
-}
-
-@container (max-width: 18em) {
-  .core__steps {
-    display: none;
-  }
-}
-
-/* The live-task callout — only ever mounted while liveTask is set (see
-   AgentNetwork.tsx), so the fade-in also plays as a cue that the Core just
-   picked something up. Anchored top-right, mirroring the title's top-left
-   corner, so it can never collide with it regardless of goal text length. */
-/* Top centre, above the globe — the band the centred title leaves free. */
+/* Only ever mounted while a task is in flight (see AgentNetwork.tsx), so the
+   fade-in also plays as a cue that the Core just picked something up. */
 .core__ask {
-  position: absolute;
-  top: var(--sp-3);
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 1;
   display: flex;
   align-items: center;
   gap: calc(6px * var(--ui-scale));
-  max-width: min(72%, 230px);
-  padding: calc(5px * var(--ui-scale)) calc(9px * var(--ui-scale));
+  max-width: 26em;
+  padding: calc(4px * var(--ui-scale)) calc(9px * var(--ui-scale));
   border-radius: var(--r-md);
   border: 1px solid var(--accent-line);
-  background: color-mix(in srgb, var(--surface-solid) 82%, transparent);
-  backdrop-filter: blur(4px);
+  background: var(--surface-solid);
   color: var(--text-dim);
-  animation: ask-in var(--med) var(--ease);
-}
-
-.core__ask::after {
-  content: '';
-  position: absolute;
-  left: 50%;
-  bottom: -4px;
-  width: calc(7px * var(--ui-scale));
-  height: calc(7px * var(--ui-scale));
-  margin-left: -4px;
-  border-right: 1px solid var(--accent-line);
-  border-bottom: 1px solid var(--accent-line);
-  background: color-mix(in srgb, var(--surface-solid) 82%, transparent);
-  transform: rotate(45deg);
+  animation: orbit-in var(--med) var(--ease);
 }
 
 .core__ask svg {
@@ -1209,59 +967,31 @@
 }
 
 .core__ask-text {
-  font-size: var(--text-xs);
   line-height: 1.3;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-@keyframes ask-in {
-  0% { opacity: 0; transform: translateY(-3px); }
-  100% { opacity: 1; transform: translateY(0); }
-}
-
-
-/* The orb fills the panel below the head — centred rather than in flow: a
-   percentage height on an SVG with its own intrinsic ratio would otherwise
-   fall back to its own width and stretch the whole panel. */
-.core__orb,
-.cw {
-  position: absolute;
-  inset: 6% 4% 4%;
-  width: 92%;
-  height: 90%;
-  overflow: visible;
-}
-
-.cw svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-}
-
-.core__foot {
-  position: absolute;
-  right: var(--sp-3);
-  bottom: var(--sp-3);
-  z-index: 1;
-}
-
 .core__pill {
+  position: absolute;
+  left: 50%;
+  bottom: calc(2px * var(--ui-scale));
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   gap: calc(6px * var(--ui-scale));
-  padding: calc(4px * var(--ui-scale)) calc(10px * var(--ui-scale));
+  padding: calc(3px * var(--ui-scale)) calc(10px * var(--ui-scale));
   border-radius: var(--r-md);
   border: 1px solid var(--accent-line);
-  background: color-mix(in srgb, var(--surface-solid) 70%, transparent);
-  backdrop-filter: blur(4px);
+  background: var(--surface-solid);
   font-family: var(--font-hud);
-  font-size: var(--hud-size);
-  letter-spacing: 0.1em;
+  font-size: 0.92em;
+  letter-spacing: 0.08em;
+  line-height: 1.3;
   white-space: nowrap;
   color: var(--accent);
+  transform: translateX(-50%);
 }
 
 .core__pill-dot {
@@ -1274,73 +1004,44 @@
 
 .core__pill-dot[data-on='true'] {
   background: var(--accent);
-  box-shadow: 0 0 6px var(--accent);
-  animation: phase-pulse 1.8s var(--ease) infinite;
 }
 
-/* -------------------------------------------------------- core orb (cw) -- */
-/* CoreOrb's own breathing/shimmer. Swirl rotation and blob morph timing is
-   baked into the SMIL the component renders (it re-keys on phase change to
-   restart cleanly with the new numbers) — this only covers the two things
-   that are genuinely simpler as CSS: the halo breathing, and each surface
-   mote's own twinkle. */
-.cw__halo {
-  animation-name: cw-breathe;
-  animation-timing-function: var(--ease);
-  animation-iteration-count: infinite;
-  transform-origin: center;
-  transform-box: fill-box;
+/* The stage names go before their size does: the rail and its dots still show
+   which of the four is live. In `em`, so the question asked is "is there room
+   for these words", whatever the type scale. */
+@container panel (max-width: 60em) {
+  .core__steps-words {
+    display: none;
+  }
+
+  .core__steps {
+    width: max(64px, calc(82px * var(--ui-scale)));
+  }
+
+  .core__steps-rail {
+    margin-top: 0;
+  }
 }
 
-@keyframes cw-breathe {
-  0%, 100% { transform: scale(1); opacity: 0.8; }
-  50% { transform: scale(1.08); opacity: 1; }
-}
+/* A phone, or a panel about as narrow: the ring stands up, so it needs the
+   height, and the request takes a line of its own. */
+@container panel (max-width: 36em) {
+  .orbit {
+    min-height: calc(31em + 40px);
+  }
 
-.cw__mote {
-  animation: cw-twinkle 3.2s ease-in-out infinite;
-}
+  .core__head {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
 
-@keyframes cw-twinkle {
-  0%, 100% { opacity: var(--mote-o, 0.6); }
-  50% { opacity: calc(var(--mote-o, 0.6) * 0.55); }
-}
-
-.cw__sphere[data-phase='thinking'] .cw__mote,
-.cw__sphere[data-phase='coordinating'] .cw__mote {
-  animation-duration: 1.8s;
-}
-
-.cw__sphere[data-phase='executing'] .cw__mote {
-  animation-duration: 1s;
-}
-
-/* ---------------------------------------------------- card status pulse -- */
-
-.acard2__dot-wrap {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: calc(10px * var(--ui-scale));
-  height: calc(10px * var(--ui-scale));
-  flex: none;
-}
-
-.acard2__pulse {
-  position: absolute;
-  inset: 0;
-  border-radius: var(--r-full);
-  background: var(--tone);
-  opacity: 0;
-}
-
-.acard2__pulse[data-live='true'] {
-  animation: card-pulse 1.8s var(--ease) infinite;
-}
-
-@keyframes card-pulse {
-  0% { transform: scale(0.4); opacity: 0.55; }
-  100% { transform: scale(2.2); opacity: 0; }
+  .core__askbox {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: center;
+    max-width: 100%;
+    /* Kept when it is empty, so a task starting never shifts the ring. */
+    min-height: 2em;
+  }
 }
 
 /* ---------------------------------------------------------------- dock -- */
@@ -1653,7 +1354,7 @@
    `flex-basis: 0` in an auto-height column both panels would resolve to
    nothing, which is why this is scoped to the app shell rather than sitting
    in the base rules. Must match the workspace's own condition. */
-@media (min-width: 1100px) and (min-height: 700px) {
+@media (min-width: 1100px) and (min-height: 560px) {
   .wcol--right .dock {
     flex: 6 1 0;
     min-height: 0;
@@ -1664,8 +1365,11 @@
     min-height: 0;
   }
 
+  /* Capped: past this height a player is only padding, and the console can
+     use the room. */
   .wcol--right .media {
     flex: 4 1 0;
+    max-height: calc(430px * var(--ui-scale));
   }
 }
 
@@ -1724,7 +1428,7 @@
    algorithm shrinks along the main axis, which is the block axis here, and
    aspect-ratio then keeps the artwork square as it does. */
 .media__art {
-  height: clamp(56px, 34cqi, calc(132px * var(--ui-scale)));
+  height: clamp(56px, 34cqi, calc(168px * var(--ui-scale)));
   width: auto;
   aspect-ratio: 1;
   flex: 0 1 auto;

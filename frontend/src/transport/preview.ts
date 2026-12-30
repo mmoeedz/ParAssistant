@@ -7,6 +7,8 @@
  * here can be mistaken for a real action.
  */
 import { uid } from '@/lib/id'
+import { WAKE_MS, planWalk } from '@/lib/walk'
+import { AGENT_BY_ID, agentForTool } from '@/types/agents'
 import type { MediaAction, NowPlaying, ServerEvent, Task } from '@/types/protocol'
 
 type Emit = (event: ServerEvent) => void
@@ -77,6 +79,8 @@ export function startAmbient(emit: Emit) {
   let cpu = 18
   let ram = 36
   let gpu = 62
+  let vram = 44
+  let temp = 56
   const disk = 41
 
   const tick = () => {
@@ -84,6 +88,8 @@ export function startAmbient(emit: Emit) {
     cpu = drift(cpu, 6, 74)
     ram = drift(ram, 28, 62)
     gpu = drift(gpu, 34, 88)
+    vram = drift(vram, 36, 58)
+    temp = drift(temp, 49, 67)
     emit({
       type: 'system.stats',
       stats: {
@@ -94,6 +100,8 @@ export function startAmbient(emit: Emit) {
         processes: 214,
         capturedAt: Date.now(),
         gpu: Math.round(gpu),
+        cpuTempC: Math.round(temp * 10) / 10,
+        vram: { percent: vram, usedBytes: vram * 0.12 * GB, totalBytes: 12 * GB },
       },
     })
   }
@@ -211,9 +219,13 @@ export function runPreview(prompt: string, emit: Emit) {
   const beats: Beat[] = [{ after: 220, event: { type: 'task.start', task } }]
   let clock = 220
 
+  // Working together, everyone gets time for the longest walk and the queue.
+  const span = Math.max(...script.steps.map((s) => s.ms)) + QUEUE_MS
+  const first = clock + 480
+
   script.steps.forEach((s, i) => {
     const id = uid('step')
-    clock += 480
+    clock = script.together ? first + i * 60 : clock + 480
     beats.push({
       after: clock,
       event: { type: 'task.step', taskId, step: { id, label: s.label, status: 'running', tool: s.tool } },
@@ -224,7 +236,7 @@ export function runPreview(prompt: string, emit: Emit) {
         event: { type: 'task.update', taskId, patch: { status: 'running', statusLine: script.statusLine } },
       })
     }
-    clock += s.ms
+    clock += script.together ? span : s.ms
     beats.push({
       after: clock,
       event: {
@@ -359,6 +371,18 @@ export function runPreview(prompt: string, emit: Emit) {
 
 /* ------------------------------------------------------------- scripts -- */
 
+/** What waiting for a place in the queue can add to a walk. */
+const QUEUE_MS = 2600
+
+/**
+ * Long enough for whoever owns this tool to walk to its desk, sit down and be
+ * seen working. A real tool takes as long as it takes; this is a sample.
+ */
+function walkAndWork(tool: string): number {
+  const { home, station } = AGENT_BY_ID[agentForTool(tool)]
+  return WAKE_MS + (planWalk(home, station, true)?.ms ?? 0) + 3600
+}
+
 interface ScriptStep {
   label: string
   done: string
@@ -372,6 +396,8 @@ interface ScriptStep {
 interface Script {
   statusLine: string
   steps: ScriptStep[]
+  /** Every step at once, each by its own agent, instead of one after another. */
+  together?: boolean
   confirm?: Omit<import('@/types/protocol').ConfirmationRequest, 'id' | 'createdAt'>
   after: ScriptStep[]
   summary: string
@@ -385,30 +411,30 @@ const whatsappScript: Script = {
       label: 'Locating the screenshot',
       done: 'Located the screenshot',
       tool: 'recent_files',
-      ms: 700,
+      ms: walkAndWork('recent_files'),
       evidence: 'Screenshot 2026-09-07 171204.png · 1.4 MB · 2 min ago',
     },
     {
       label: 'Opening WhatsApp',
       done: 'Opened WhatsApp',
-      tool: 'launch_app',
-      ms: 900,
+      tool: 'whatsapp_open',
+      ms: walkAndWork('whatsapp_open'),
       evidence: 'active window: WhatsApp',
       observe: 'WhatsApp',
     },
     {
       label: 'Finding Ahmed',
       done: 'Found Ahmed',
-      tool: 'find_ui_element',
-      ms: 800,
+      tool: 'whatsapp_open_chat',
+      ms: 1500,
       evidence: 'one match in contacts: Ahmed Raza',
       observe: 'WhatsApp — Ahmed Raza',
     },
     {
       label: 'Attaching the screenshot',
       done: 'Attached the screenshot',
-      tool: 'click_element',
-      ms: 950,
+      tool: 'whatsapp_send_file',
+      ms: 1500,
       evidence: 'preview shows 1 image ready to send',
     },
   ],
@@ -417,7 +443,7 @@ const whatsappScript: Script = {
     category: 'send_messages',
     title: 'Click "Send" in WhatsApp?',
     detail: "I'll explain it tonight",
-    tool: 'click_element',
+    tool: 'whatsapp_send_file',
     params: {
       Control: 'Send (Button)',
       Contact: 'Ahmed Raza (+92 300 •••4417)',
@@ -429,8 +455,8 @@ const whatsappScript: Script = {
     {
       label: 'Sending',
       done: 'Sent',
-      tool: 'click_element',
-      ms: 900,
+      tool: 'whatsapp_send_file',
+      ms: 1600,
       evidence: 'message shows a delivered tick in the thread',
     },
   ],
@@ -438,41 +464,103 @@ const whatsappScript: Script = {
   reply: 'Done. Sent the screenshot with the note.',
 }
 
-const genericScript: Script = {
-  statusLine: 'Working',
-  steps: [
-    {
-      label: 'Reading the screen',
-      done: 'Read the screen',
-      tool: 'find_ui_element',
-      ms: 600,
-      evidence: 'active window: File Explorer — Downloads',
-      observe: 'File Explorer — Downloads',
-      method: 'uia',
-    },
-    {
-      label: 'Working out the steps',
-      done: 'Planned 3 steps',
-      tool: 'observe_screen',
-      ms: 700,
-    },
-    {
-      label: 'Carrying them out',
-      done: 'Carried them out',
-      tool: 'focus_window',
-      ms: 900,
-      evidence: 'verified against the screen after each step',
-    },
-  ],
-  after: [],
-  summary: 'Preview script finished.',
-  reply: 'Done. (Preview data - nothing on this computer was touched.)',
+/**
+ * One job per agent, and one agent per job. Each of these belongs to exactly
+ * one specialist, because each tool does (see types/agents.ts).
+ */
+interface Job extends ScriptStep {
+  /** Words in a request that make it this agent's. */
+  words: RegExp
+  reply: string
 }
+
+const JOBS: Job[] = [
+  {
+    words: /price|search|google|browser|website|web|news|chrome|look up|online/,
+    label: 'Comparing prices in the browser',
+    done: 'Compared prices in the browser',
+    tool: 'browser_read',
+    ms: walkAndWork('browser_read'),
+    evidence: '3 shops read, cheapest noted',
+    reply: 'Orion compared the prices and noted the cheapest one.',
+  },
+  {
+    words: /file|folder|download|zip|tidy|organi[sz]e|document/,
+    label: 'Tidying the Downloads folder',
+    done: 'Tidied the Downloads folder',
+    tool: 'file_operation',
+    ms: walkAndWork('file_operation'),
+    evidence: '18 files sorted into 4 folders',
+    reply: 'Axel sorted the Downloads folder.',
+  },
+  {
+    words: /screen|see|look at|read this|what is this|window/,
+    label: 'Reading what is on the screen',
+    done: 'Read what is on the screen',
+    tool: 'read_text_on_screen',
+    ms: walkAndWork('read_text_on_screen'),
+    evidence: 'invoice in view, total found',
+    reply: 'Nova read the screen and found the total.',
+  },
+  {
+    words: /whatsapp|message|chat|reply/,
+    label: 'Checking new WhatsApp messages',
+    done: 'Checked new WhatsApp messages',
+    tool: 'whatsapp_read',
+    ms: walkAndWork('whatsapp_read'),
+    evidence: '2 unread chats',
+    reply: 'Luna checked WhatsApp: two chats are unread.',
+  },
+  {
+    words: /open|launch|start|app|close|click|type/,
+    label: 'Opening the project in VS Code',
+    done: 'Opened the project in VS Code',
+    tool: 'launch_app',
+    ms: walkAndWork('launch_app'),
+    evidence: 'active window: Visual Studio Code',
+    reply: 'Zeno opened the project.',
+  },
+  {
+    words: /music|volume|play|say|speak|aloud|voice|song/,
+    label: 'Reading the summary aloud',
+    done: 'Read the summary aloud',
+    tool: 'speak',
+    ms: walkAndWork('speak'),
+    evidence: '14 seconds spoken',
+    reply: 'Aria read it out.',
+  },
+  {
+    words: /remember|recall|note|memory|remind|forget/,
+    label: 'Saving the cheapest price to memory',
+    done: 'Saved the cheapest price to memory',
+    tool: 'remember',
+    ms: walkAndWork('remember'),
+    evidence: '1 new fact stored',
+    reply: 'Kai saved it to memory.',
+  },
+]
+
+function soloScript(job: Job): Script {
+  return { statusLine: job.label, steps: [job], after: [], summary: job.done, reply: `${job.reply} (Preview data - nothing on this computer was touched.)` }
+}
+
+/** All seven at once: out in a queue, each to its own desk, and home again. */
+const rollCall: Script = {
+  statusLine: 'One job each',
+  steps: JOBS,
+  together: true,
+  after: [],
+  summary: 'Seven jobs, seven agents.',
+  reply: 'All seven jobs are done, one agent on each. (Preview data - nothing on this computer was touched.)',
+}
+
+export const ROLL_CALL = 'Give every agent its own job'
 
 function pickScript(prompt: string): Script {
   const p = prompt.toLowerCase()
-  if (p.includes('whatsapp') || p.includes('ahmed') || p.includes('send') || p.includes('message')) {
-    return whatsappScript
-  }
-  return genericScript
+  if (prompt === ROLL_CALL || /every agent|everyone|all agents|each agent/.test(p)) return rollCall
+  if (p.includes('ahmed') || p.includes('send')) return whatsappScript
+  // Memory first: "remember this price" is Kai's job, not a price search.
+  const order = [JOBS[6], ...JOBS.slice(0, 6)]
+  return soloScript(order.find((job) => job.words.test(p)) ?? JOBS[4])
 }

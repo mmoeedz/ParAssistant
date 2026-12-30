@@ -11,17 +11,9 @@
 
   /* ------------------------------------------------------------ scale --
      One multiplier drives the whole type scale, so density is a single
-     decision rather than a hundred font-size overrides. It stays at 1 from
-     a phone right up through a 1920 desktop — the resolution this design
-     was drawn at — and only opens up past that, where CSS pixels are
-     genuinely being shown on more physical glass.
-
-     Each step is gated on height as well as width. A 3440x1440 ultrawide is
-     no taller than a 2560x1440 monitor, and treating it as "bigger" purely
-     because it is wider would push the fold down on a panel that has the
-     same vertical room as before. A 4K panel with OS scaling never reports
-     3840 CSS pixels in the first place, so these rules correctly leave it
-     alone and let the platform's own scaling do the work. */
+     decision rather than a hundred font-size overrides. It is 1 on phones
+     and tablets, and follows the window on a desktop (see "One continuous
+     scale" below). */
   --ui-scale: 1;
 
   --text-xs: calc(10.5px * var(--ui-scale));
@@ -98,13 +90,6 @@
 
   /* the CPU/RAM/GPU/disk overview's own trend line, under the four rings */
   --spark-cpu: #facc15;
-
-  /* map activity dots, matching the reference's mixed palette */
-  --m-teal: #00e8f1;
-  --m-green: #4ade80;
-  --m-orange: #ffa04d;
-  --m-red: #ff5f6d;
-  --m-yellow: #facc15;
 
   /* ---------------------------------------------------------------- dark */
   /* Neutral greyish black. The surfaces, borders and text carry no hue at
@@ -184,35 +169,59 @@
   }
 }
 
-/* Density steps.
+/* One continuous scale for the app shell.
 
-   How large type and spacing should be is a question about physical pixel
-   density, so each step asks about height as well as width: a 3440x1440
-   ultrawide and a 2560x1440 monitor are the same ~110ppi glass and want the
-   same density, while an unscaled 3840x2160 panel is ~140-160ppi and wants
-   considerably more — at 1.2 it read as a laptop UI shrunk onto a TV. The
-   4K step only fires on a panel that reports 1800px+ of CSS height, which
-   in practice means 4K with OS scaling off; with scaling on, the browser
-   already reports ~1920 CSS pixels and the 1920 step applies.
+   Every desktop shows the same dashboard: the layout drawn at 1920x1080, with
+   type, spacing and panels all growing or shrinking together by whichever of
+   width and height is the tighter fit. It used to move in three steps, so a
+   4K panel got 1080p's arrangement at 1.4 times the size on twice the pixels,
+   and the difference had to go somewhere — mostly into a very long office.
 
-   Type and spacing move together (see --sp-* above), so a denser step is a
-   proportionally larger layout, not bigger text in the same boxes. Widths
-   are never scaled here — the columns reflow to the viewport instead. */
-@media (min-width: 1920px) and (min-height: 900px) {
+   tan(atan2(a, b)) is the ratio of two lengths as a plain number. The type
+   sizes have floors of their own, so on a small laptop the boxes tighten
+   around text that stays readable. */
+@property --ui-scale {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 1;
+}
+
+@media (min-width: 1100px) and (min-height: 560px) {
   :root {
-    --ui-scale: 1.05;
+    --ui-scale: clamp(
+      0.6,
+      1.05 * min(tan(atan2(100vw, 1920px)), tan(atan2(100vh, 1080px))),
+      5
+    );
+
+    --text-xs: max(9.5px, 10.5px * var(--ui-scale));
+    --text-sm: max(11px, 12px * var(--ui-scale));
+    --text-base: max(11.5px, 13px * var(--ui-scale));
+    --text-md: max(12.5px, 14px * var(--ui-scale));
+    --hud-size: max(9px, 10px * var(--ui-scale));
+    --gutter: clamp(9px, 0.85vw, 80px);
+
+    --r-sm: calc(4px * var(--ui-scale));
+    --r-md: calc(8px * var(--ui-scale));
+    --r-lg: calc(12px * var(--ui-scale));
+    --r-xl: calc(16px * var(--ui-scale));
+  }
+
+  /* Icons are given in pixels where they are used; carry them along. */
+  svg.lucide {
+    zoom: var(--ui-scale);
   }
 }
 
-@media (min-width: 2400px) and (min-height: 1300px) {
+/* On end, the centre has the whole width, so the window is measured against
+   that arrangement instead. */
+@media (min-width: 1100px) and (min-height: 560px) and (max-aspect-ratio: 1 / 1) {
   :root {
-    --ui-scale: 1.16;
-  }
-}
-
-@media (min-width: 3200px) and (min-height: 1800px) {
-  :root {
-    --ui-scale: 1.5;
+    --ui-scale: clamp(
+      0.72,
+      min(tan(atan2(100vw, 1440px)), tan(atan2(100vh, 2400px))),
+      5
+    );
   }
 }
 
@@ -252,12 +261,6 @@
   --metric-latency: #7c4fd6;
 
   --spark-cpu: #9a7500;
-
-  --m-teal: #00897b;
-  --m-green: #12924f;
-  --m-orange: #c26a00;
-  --m-red: #d3374d;
-  --m-yellow: #9a7500;
 
   --accent: #00897b;
   --accent-hi: #00a892;

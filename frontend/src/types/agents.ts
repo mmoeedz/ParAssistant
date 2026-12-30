@@ -6,6 +6,8 @@
  * an agent that lights up is an agent that did something.
  */
 
+import type { Walk } from '@/lib/walk'
+
 export type AgentId = 'paradox' | 'zeno' | 'orion' | 'luna' | 'nova' | 'axel' | 'aria' | 'kai'
 
 export type AgentState =
@@ -27,6 +29,8 @@ export interface Station {
   /** Seat position in the Agent Town coordinate space (1000 x 560). */
   x: number
   y: number
+  /** How far the chair rolls up to the desk once turned to it. */
+  reach: number
 }
 
 export interface AgentDef {
@@ -46,30 +50,20 @@ export interface AgentDef {
 
 /**
  * Positions are in the Agent Town floor's own coordinates (790 x 350 — the
- * artwork's pixels). A station is where an agent stands to work: the walkway
- * directly under its desk, so the character lines up with its badge.
+ * artwork's pixels). A station is where an agent's feet go when it is sitting
+ * in its own chair. One agent per station, and one owner per tool: no two
+ * agents can ever be sent to the same desk or handed the same job.
  */
-/**
- * The corridor is the one obstruction-free path across the whole floor — a
- * full-width band painted into TownFloor at y = 133-152. Every walk to or
- * from a station routes through this y first, instead of cutting a diagonal
- * line through walls and furniture.
- */
-export const CORRIDOR_Y = 142
-
-/** Fallback transition duration before any walk has set a real one. */
-export const DEFAULT_MOVE_MS = 900
-
 export const STATIONS: Record<string, Station> = {
-  core: { id: 'core', label: 'Paradox Core', x: 395, y: 200 },
-  browser: { id: 'browser', label: 'Browser Station', x: 62, y: 138 },
-  files: { id: 'files', label: 'File Room', x: 175, y: 138 },
-  vision: { id: 'vision', label: 'Vision Lab', x: 282, y: 138 },
-  comms: { id: 'comms', label: 'Comms Station', x: 378, y: 138 },
-  computer: { id: 'computer', label: 'Computer Station', x: 464, y: 138 },
-  voice: { id: 'voice', label: 'Voice Booth', x: 569, y: 138 },
-  research: { id: 'research', label: 'Research Desk', x: 600, y: 232 },
-  server: { id: 'server', label: 'Server Room', x: 700, y: 232 },
+  core: { id: 'core', label: 'Paradox Core', x: 395, y: 200, reach: 0 },
+  browser: { id: 'browser', label: 'Browser Station', x: 62, y: 130, reach: 14 },
+  files: { id: 'files', label: 'File Room', x: 175, y: 130, reach: 14 },
+  vision: { id: 'vision', label: 'Vision Lab', x: 285, y: 130, reach: 14 },
+  comms: { id: 'comms', label: 'Comms Station', x: 390, y: 130, reach: 14 },
+  computer: { id: 'computer', label: 'Computer Station', x: 482, y: 134, reach: 5 },
+  voice: { id: 'voice', label: 'Voice Booth', x: 592, y: 136, reach: 2 },
+  research: { id: 'research', label: 'Research Desk', x: 586, y: 244, reach: 1 },
+  server: { id: 'server', label: 'Server Room', x: 700, y: 232, reach: 0 },
 }
 
 export const AGENTS: AgentDef[] = [
@@ -88,11 +82,10 @@ export const AGENTS: AgentDef[] = [
     role: 'Computer Agent',
     color: 'var(--a-zeno)',
     station: STATIONS.computer,
-    home: { x: 546, y: 262 },
+    home: { x: 578, y: 292 },
     tools: [
       'launch_app', 'list_windows', 'focus_window', 'window_action',
       'click', 'click_element', 'type_text', 'press_keys', 'scroll', 'drag', 'wait',
-      'volume', 'media',
     ],
   },
   {
@@ -148,7 +141,7 @@ export const AGENTS: AgentDef[] = [
     color: 'var(--a-aria)',
     station: STATIONS.voice,
     home: { x: 648, y: 294 },
-    tools: ['speak', 'save_speech'],
+    tools: ['speak', 'save_speech', 'volume', 'media'],
   },
   {
     id: 'kai',
@@ -193,7 +186,7 @@ export function agentName(overrides: TownOverrides, id: AgentId): string {
 export function agentStation(overrides: TownOverrides, id: AgentId): Station {
   const custom = overrides.stations[id]
   const base = AGENT_BY_ID[id].station
-  return custom ? { ...base, x: custom.x, y: custom.y } : base
+  return custom ? { ...base, x: custom.x, y: custom.y, reach: 0 } : base
 }
 
 const TOOL_OWNER = new Map<string, AgentId>()
@@ -212,17 +205,17 @@ export interface AgentRuntime {
   state: AgentState
   /** What it is doing, in the user's language. */
   activity: string | null
-  /** Current position in town space; drives the walk animation. */
+  /** Where it is standing — or, while it is walking, where it is going. */
   x: number
   y: number
+  /** The walk under way, if any. See lib/walk.ts. */
+  walk: Walk | null
   atStation: boolean
   /** Short line shown in a speech bubble on wake. */
   says: string | null
   lastActiveAt: number | null
   /** Tool calls this agent has run this session. */
   runs: number
-  /** Duration of the walk currently in flight to (x, y); drives the CSS transition. */
-  moveMs: number
 }
 
 export function initialRuntime(): Record<AgentId, AgentRuntime> {
@@ -239,7 +232,7 @@ export function initialRuntime(): Record<AgentId, AgentRuntime> {
         says: null,
         lastActiveAt: null,
         runs: 0,
-        moveMs: DEFAULT_MOVE_MS,
+        walk: null,
       },
     ]),
   ) as Record<AgentId, AgentRuntime>

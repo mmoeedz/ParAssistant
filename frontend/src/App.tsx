@@ -4,10 +4,10 @@ import { TitleBar } from '@/components/layout/TitleBar'
 import { PreviewBar } from '@/components/layout/PreviewBar'
 import {
   CurrentTaskCard,
-  GlobalActivity,
   Headlines,
   SystemOverview,
 } from '@/components/dashboard/LeftColumn'
+import { GlobalActivity } from '@/components/dashboard/GlobalActivity'
 import { AgentNetwork } from '@/components/dashboard/AgentNetwork'
 import { AgentTown } from '@/components/town/AgentTown'
 import { ConsoleDock } from '@/components/dashboard/ConsoleDock'

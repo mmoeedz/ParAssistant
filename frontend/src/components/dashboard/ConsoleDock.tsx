@@ -42,7 +42,10 @@ export function ConsoleDock() {
   }, [lines, query, errorsOnly])
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ block: 'end' })
+    // Only the console's own box: scrollIntoView would drag the whole page down
+    // to it wherever the panels are stacked, on a phone or a narrow window.
+    const box = endRef.current?.closest('.dock__body')
+    if (box) box.scrollTop = box.scrollHeight
   }, [filtered.length, messages.length, tab])
 
   /**
